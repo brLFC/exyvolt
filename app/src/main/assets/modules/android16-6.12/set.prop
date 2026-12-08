@@ -1,0 +1,6 @@
+# ExyVolt kernel module bundle.
+# Built for the KMI below (each .ko vermagic records the exact build) and tested on the listed SoCs.
+# The app only activates a bundle on a listed SoC with matching KMI (base version, GKI branch,
+# generation, and page size); Auto-Adapt patches vermagic and CRCs to match the device.
+kmi=android16-6.12
+socs=s5e9965

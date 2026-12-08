@@ -1,0 +1,9 @@
+# ExyVolt kernel module bundle for Exynos 2400, GKI kernel android14-6.1 (KMI 11).
+# Built for the exact vermagic with KMI CRCs (android/abi_gki_aarch64.stg) in __versions so the
+# kernel verifies each symbol on insmod. Sources and build recipe: kmod/s5e9945 and kmod/build.sh.
+# Validated on SM-S926B via support log: the first three modules loaded, CRCs matched the device,
+# and all five fvmap tables matched ECT. te_rail (read-only) reads what ACPM publishes per rail in
+# fvmap: highest requested voltage and requesting domain.
+kmi=android14-6.1
+socs=s5e9945
+modules=te_asv,te_curve,te_gguard,te_rail

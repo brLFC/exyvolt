@@ -1,0 +1,122 @@
+[English](README.md) | Português (BR)
+
+# ExyVolt
+
+Gerenciador de tensão, frequência, governadores e energia/térmico para aparelhos Samsung Exynos com root, desenvolvido em Kotlin e Jetpack Compose.
+
+> [!NOTE]
+> **Estágio Beta (`0.0.1-beta`)**: o ExyVolt interage diretamente com tabelas de tensão DVFS (`fvmap`), políticas térmicas e módulos de kernel Exynos. Leia [SECURITY.md](SECURITY.md) antes de aplicar alterações de tensão ou térmico. A interface do app está atualmente em português (BR); a internacionalização para inglês está planejada para betas futuros.
+
+## Aparelhos e SoCs Suportados
+
+O ExyVolt empacota módulos de kernel GKI específicos por SoC Exynos e ramo KMI do Android. Chips ainda não suportados conseguem executar diagnósticos somente leitura e gerar um log de suporte higienizado para facilitar o porte.
+
+| SoC | Código | GKI KMI | GPU | Auto-Sweep | Trilhos do PMIC (`te_rail`) | Qualidade do Silício |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Exynos 2600** | `s5e9965` | `android16-6.12` (KMI 6, 4k) | Xclipse 960 | CLDVFS ponto a ponto + 3D | Tabela de reguladores ESCA | ASV-G3 completo + fusíveis/OPP |
+| **Exynos 2400** | `s5e9945` | `android14-6.1` (KMI 11) | Xclipse 940 | SegmentSweep por clock + 3D | Tensão pedida no ACPM + minlock | Grupos ASV + conferência OPP |
+| **Exynos 1580** | `s5e8855` | `android15-6.6` (KMI 8, 4k) | Xclipse 540 | SegmentSweep por clock + 3D | Tabela de reguladores ESCA | Grupos ASV + conferência OPP |
+
+## Recursos
+
+- **Auto-Sweep e Undervolt de GPU**:
+  - Mede cada clock da GPU em passos de 6,25 mV até a parede de vazão do CLDVFS ou o primeiro erro (`PointSweep` no Exynos 2600; `SegmentSweep` interpolado nos Exynos 2400 e 1580), seguido de validação 3D completa em GLES 3.1.
+  - Sem curvas prontas embutidas: toda curva é medida no próprio aparelho e vinculada por impressão digital à tabela `fvmap` de fábrica.
+  - `GuardTimeline` atribui travamentos atrasados do timeout da `sgpu` ao passo correto; `SweepCrash` detecta reinícios ou encerramentos no meio da varredura, coleta diagnósticos pós-boot (`reset_reason`, `boot_reset`, `last_kmsg`) e grava limites por clock para as próximas execuções.
+  - Toda aplicação de tensão exige **confirmação em 15 segundos** (com reversão automática) e arma o `te_gguard`, uma guarda via kprobe que restaura a tensão de fábrica da GPU *antes* de `amdgpu_device_gpu_recover` rodar.
+  - Módulo opcional de boot para KernelSU / Magisk com **proteção anti-bootloop de 10 minutos** (3 boots falhos desativam automaticamente; undervolt manual de CPU nunca é aplicado no boot).
+- **Silicon DNA**:
+  - Mede a economia real da curva gerada pelo Sweep usando 6 blocos alternados A-B-B-A e intervalo de confiança de 95% (t de Student).
+  - Usa o contador de carga de 32 bits do fuel gauge MAX77775 (`QH:QL`) quando disponível, com fallback para a corrente amostrada do driver.
+- **Raio-X (Energia e Silício)**:
+  - Consumo dinâmico por bloco com coeficientes do Exynos Profiler, calibração opcional dos clusters de CPU contra o contador de carga da bateria e atribuição de CPU/GPU fechada com a bateria (`SocAttribution`) em carga alta.
+  - Leitura ao vivo dos trilhos do PMIC (`te_rail`) com tensão atual, limites, compensação térmica e travas cruzadas entre domínios.
+  - Detalhes da bateria e histórico vitalício CISD da Samsung.
+  - Controle instantâneo de **SIOP** (`ssrm.disable`) com reinício automático do SDHMS e detecção de estado pendente (`SiopSync`), além de **Bypass de Bateria** (Slate Mode).
+  - **Qualidade do Silício** somente leitura (`te_asv`): grupos ASV, decodificação dos fusíveis ASV-G3 (Exynos 2600) e conferência cruzada com ECT e tabelas OPP do boot.
+- **Sistema (Clocks e Governadores)**:
+  - Sliders de faixa mínima/máxima por domínio de CPU e GPU com persistência por boot (`ClockRequests`) e indicação de teto térmico ou do sistema.
+  - Seletor de governador de CPU e sub-governadores da `sgpu` (`conservative`, `interactive`, `profiler`, `static`), mantendo a GPU protegida dentro do `sgpu_governor` (governadores genéricos do devfreq causam kernel panic no driver `sgpu`).
+- **Auto-Adapt e Log de Suporte**:
+  - Adapta automaticamente os `.ko` embutidos no armazenamento privado do app (patch ELF64 de `vermagic` e CRCs KMI colhidos dos módulos oficiais do aparelho) e valida carga/descarga no kernel antes de liberar ajustes de hardware.
+  - Exporta log de suporte somente leitura e higienizado para diagnóstico e porte de novos chips Exynos.
+- **Painel Personalizável**:
+  - Interface em vidro fosco com cartões reordenáveis e osciloscópio 8-bit ao vivo (MHz × mV) da curva da GPU.
+
+## Módulos de Kernel e Transparência dos Fontes
+
+O ExyVolt utiliza quatro pequenos módulos de kernel GPL-2.0 (`te_asv`, `te_curve`, `te_gguard`, `te_rail`) adaptados a cada família de chip:
+
+- **Exynos 2400 (`s5e9945`, `android14-6.1`)** e **Exynos 1580 (`s5e8855`, `android15-6.6`)**: os fontes completos em C estão em [`kmod/s5e9945/`](kmod/s5e9945/) e [`kmod/s5e8855/`](kmod/s5e8855/), junto com a receita de compilação fora da árvore ([`kmod/build.sh`](kmod/build.sh)) e o extrator de símbolos KMI ([`kmod/kmi_symvers.sh`](kmod/kmi_symvers.sh)).
+- **Exynos 2600 (`s5e9965`, `android16-6.12`)**: atualmente acompanha apenas os binários `.ko` pré-compilados em [`app/src/main/assets/modules/android16-6.12/`](app/src/main/assets/modules/android16-6.12/); a paridade de fontes para `s5e9965` fica como trabalho futuro.
+
+## Requisitos
+
+- Aparelho Samsung Exynos com root (KernelSU / KernelSU Next, Magisk ou APatch)
+- Android 14+ (API 34+)
+- SoC Exynos e ramo GKI KMI compatíveis para ajustes de hardware (diagnósticos somente leitura funcionam em qualquer aparelho com root)
+
+## Compilando a partir do Código-Fonte
+
+### Pré-requisitos
+
+- JDK 17 (`JAVA_HOME`)
+- Android SDK (`ANDROID_HOME`, `compileSdk 35`)
+- Gradle 8.x
+
+### Build de Release e Testes Unitários
+
+```bash
+gradle :app:assembleRelease :app:testReleaseUnitTest
+```
+
+No Termux (compilação ARM64 direto no aparelho), informe o `aapt2` nativo do Termux:
+
+```bash
+export JAVA_HOME="$PREFIX/lib/jvm/java-17-openjdk"
+export ANDROID_HOME="$HOME/android-sdk"
+gradle :app:assembleRelease :app:testReleaseUnitTest \
+  -Pandroid.aapt2FromMavenOverride="$PREFIX/bin/aapt2"
+```
+
+### Assinatura de Release
+
+Para assinar builds de release com uma keystore dedicada, crie um arquivo `keystore.properties` (ignorado pelo Git) na raiz do repositório:
+
+```properties
+storeFile=/caminho/para/exyvolt-release.jks
+storePassword=...
+keyAlias=exyvolt
+keyPassword=...
+```
+
+Quando `keystore.properties` não existe, o Gradle recorre à chave de debug para desenvolvimento local.
+
+### Verificações Pré-Release e Retrace do R8
+
+Execute o script de verificação de higiene do repositório (use `--with-tests` para rodar os testes unitários junto):
+
+```bash
+scripts/check.sh --with-tests
+```
+
+Os builds de release encolhem o código com R8 sem ofuscar (`-dontobfuscate`). Para traduzir números de linha de uma pilha de erro usando o `mapping.txt` do mesmo build:
+
+```bash
+J=$(find ~/.gradle/caches/modules-2 -name 'builder-8.7.3.jar' | head -1)
+"$JAVA_HOME/bin/java" -cp "$J" com.android.tools.r8.retrace.Retrace \
+  app/build/outputs/mapping/release/mapping.txt pilha.txt
+```
+
+## Documentação
+
+- [Visão Geral da Arquitetura (EN)](docs/architecture.md)
+- [Portando o ExyVolt para Novos Exynos (EN)](docs/porting-exynos.md)
+- [Segurança e Proteção de Hardware (EN)](SECURITY.md)
+- [Histórico de Mudanças (EN)](CHANGELOG.md)
+- [Guia de Engenharia e Agentes (EN)](AGENTS.md)
+
+## Licença
+
+- O aplicativo Android ExyVolt é licenciado sob a **GNU General Public License v3.0** — veja [LICENSE](LICENSE).
+- Os fontes dos módulos de kernel Linux em [`kmod/`](kmod/) são licenciados sob **GPL-2.0** (`SPDX-License-Identifier: GPL-2.0`).

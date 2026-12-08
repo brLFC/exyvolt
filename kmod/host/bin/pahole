@@ -1,0 +1,4 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# Reports a stub version only: Kconfig preserves the running kernel's BTF options (which affect struct module).
+# Actual BTF generation is disabled on the make command line (CONFIG_DEBUG_INFO_BTF=).
+echo v1.28

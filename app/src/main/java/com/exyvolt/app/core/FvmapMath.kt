@@ -1,0 +1,150 @@
+package com.exyvolt.app.core
+
+import androidx.compose.runtime.Immutable
+
+@Immutable
+data class FvPoint(
+    val domain: String,
+    val index: Int,
+    val rateKhz: Int,
+    val origUv: Int,
+    val curUv: Int
+) {
+    val deltaSteps: Int
+        get() = (curUv - origUv) / HardwareSpec.STEP_UV
+}
+
+data class ParsedFvTable(
+    val status: String,
+    val points: List<FvPoint>
+)
+
+object FvmapMath {
+
+    fun parseTeCurveTable(raw: String): ParsedFvTable {
+        var status = ""
+        val pts = mutableListOf<FvPoint>()
+        raw.lineSequence().forEach { line ->
+            val parts = line.trim().split(Regex("\\s+"))
+            if (parts.isEmpty() || parts[0].isBlank()) return@forEach
+            when (parts[0]) {
+                "S" -> status = parts.drop(1).joinToString(" ")
+                "P" -> if (parts.size >= 6) {
+                    pts += FvPoint(
+                        domain = parts[1],
+                        index = parts[2].toInt(),
+                        rateKhz = parts[3].toInt(),
+                        origUv = parts[4].toInt(),
+                        curUv = parts[5].toInt()
+                    )
+                }
+            }
+        }
+        return ParsedFvTable(status = status, points = pts)
+    }
+
+    /** curva.txt: one entry per G3D fvmap level ([levels] = chip levels: 15 on 2600, 12 on 2400, 10 on 1580). */
+    fun parseCurvaText(raw: String, levels: Int = HardwareSpec.GPU_LEVELS): List<CurvaPoint> {
+        val last = levels - 1
+        val out = mutableMapOf<Int, CurvaPoint>()
+        raw.lineSequence().forEachIndexed { idx0, line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEachIndexed
+            val parts = trimmed.split(Regex("\\s+"))
+            require(parts.size >= 3) { "curva.txt linha ${idx0 + 1}: esperado '<indice> <MHz> <alvo_uV>'." }
+            val index = parts[0].toInt()
+            val mhz = parts[1].toInt()
+            val uv = parts[2].toInt()
+            require(index in 0..last) { "curva.txt linha ${idx0 + 1}: índice G3D $index fora de 0..$last." }
+            require(uv % HardwareSpec.STEP_UV == 0) {
+                "curva.txt linha ${idx0 + 1}: $uv uV não é múltiplo de ${HardwareSpec.STEP_UV} uV."
+            }
+            require(uv >= HardwareSpec.FLOOR_UV) {
+                "curva.txt linha ${idx0 + 1}: $uv uV abaixo do piso de ${HardwareSpec.FLOOR_UV} uV."
+            }
+            out[index] = CurvaPoint(index, mhz, uv)
+        }
+        require(out.size == levels) { "curva.txt: esperados $levels pontos (0..$last), encontrados ${out.size}." }
+        return (0..last).map { out.getValue(it) }
+    }
+
+    /** Steps for te_curve's g3d= parameter: one per read G3D level (the module requires all levels). */
+    fun computeCurveSteps(g3dPoints: List<FvPoint>, curva: List<CurvaPoint>): List<Int> {
+        val byIdx = g3dPoints.associateBy { it.index }
+        val curvaByIdx = curva.associateBy { it.index }
+        return g3dPoints.map { it.index }.sorted().map { idx ->
+            val orig = byIdx.getValue(idx).origUv
+            val target = curvaByIdx.getValue(idx).targetUv
+            if (target < orig) {
+                val drop = ((orig - target) / HardwareSpec.STEP_UV).coerceAtMost(HardwareSpec.MAX_GPU_DROP_STEPS)
+                -drop
+            } else {
+                0
+            }
+        }
+    }
+
+    fun formatStepsParam(steps: List<Int>): String = steps.joinToString(",")
+
+    /** Detects the origin of the current curva.txt from the header written by each generator. */
+    fun detectCurvaSource(raw: String?): CurvaSource {
+        if (raw.isNullOrBlank()) return CurvaSource(CurvaOrigin.MISSING)
+        val comments = raw.lineSequence().map { it.trim() }.filter { it.startsWith("#") }.toList()
+        val origin = when {
+            comments.any { it.contains("Auto-Sweep", ignoreCase = true) } -> CurvaOrigin.AUTO_SWEEP
+            comments.any { it.contains("manualmente", ignoreCase = true) } -> CurvaOrigin.MANUAL
+            // Header of legacy bundled sample curves from early builds: never apply.
+            comments.any { it.contains("Curva UV validada", ignoreCase = true) } -> CurvaOrigin.LEGACY
+            else -> CurvaOrigin.CUSTOM
+        }
+        val fingerprint = comments.firstNotNullOfOrNull { line ->
+            line.removePrefix("#").trim().takeIf { it.startsWith(FINGERPRINT_KEY) }
+                ?.removePrefix(FINGERPRINT_KEY)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        return CurvaSource(origin, fingerprint)
+    }
+
+    private const val FINGERPRINT_KEY = "fvmap "
+
+    /**
+     * Fingerprint of the stock G3D table (frequency + original voltage at each level).
+     *
+     * Stock voltages come from each chip's ASV fuses, so two devices (or the same device after a
+     * bootloader table change) yield different fingerprints. A curve stores the fingerprint where it
+     * was measured and is only applied if it matches the live table.
+     */
+    fun fvmapFingerprint(points: List<FvPoint>): String? {
+        val g3d = points.filter { it.domain == "G3D" }.sortedBy { it.index }
+        if (g3d.isEmpty()) return null
+        val crc = java.util.zip.CRC32()
+        g3d.forEach { p -> crc.update("${p.index}:${p.rateKhz}:${p.origUv};".toByteArray(Charsets.US_ASCII)) }
+        return "%08x".format(crc.value)
+    }
+
+    /** Header line with the fingerprint (empty when the table has not been read). */
+    fun fingerprintHeader(points: List<FvPoint>): String =
+        fvmapFingerprint(points)?.let { "# $FINGERPRINT_KEY$it" }.orEmpty()
+}
+
+enum class CurvaOrigin(val label: String) {
+    AUTO_SWEEP("Auto-Sweep"),
+    MANUAL("Manual"),
+    LEGACY("Curva de teste"),
+    CUSTOM("Desconhecida"),
+    MISSING("Sem curva")
+}
+
+@Immutable
+data class CurvaSource(
+    val origin: CurvaOrigin,
+    /** Fingerprint of the stock table where the curve was measured (missing on older curves). */
+    val fingerprint: String? = null
+) {
+    /** Curve measured on this device via the Sweep tab (Auto-Sweep or manual Advanced tuning). */
+    val calibrated: Boolean get() = origin == CurvaOrigin.AUTO_SWEEP || origin == CurvaOrigin.MANUAL
+    val label: String get() = origin.label
+
+    /** Whether the curve matches this stock table; null when fingerprint or live table is unavailable. */
+    fun matches(liveFingerprint: String?): Boolean? =
+        if (fingerprint == null || liveFingerprint == null) null else fingerprint == liveFingerprint
+}

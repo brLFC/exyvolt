@@ -1,0 +1,1 @@
+obj-m := te_curve.o te_gguard.o te_asv.o te_rail.o

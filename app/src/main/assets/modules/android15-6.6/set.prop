@@ -1,0 +1,10 @@
+# ExyVolt kernel module bundle for Exynos 1580, GKI kernel android15-6.6 (KMI 8, 4k pages).
+# Built for A566EXXUEDZJ1 vermagic with KMI CRCs (android/abi_gki_aarch64.stg) in __versions;
+# ESCA and CAL symbols (get_fvmap_base, get_esca_dump_addr, cal_*) remain unversioned as on 2400.
+# Sources and build recipe: kmod/s5e8855 and kmod/build.sh. Released after SM-A566E validation log:
+# first three modules accepted, all 20 harvested vendor CRCs matched build CRCs, all four fvmap
+# tables matched ECT (61 points) and boot OPP (73 of 73).
+# te_rail (read-only) reads the ESCA regulator table in the 2600 format with 20 requests per rail.
+kmi=android15-6.6
+socs=s5e8855
+modules=te_asv,te_curve,te_gguard,te_rail

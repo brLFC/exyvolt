@@ -1,0 +1,9 @@
+# Module build artifacts (final .ko binaries live under app/src/main/assets/modules/)
+*.o
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+Module.symvers
+modules.order
+.tmp_versions/

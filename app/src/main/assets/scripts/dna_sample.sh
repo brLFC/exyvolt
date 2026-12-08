@@ -1,0 +1,46 @@
+# Silicon DNA sampler (runs inside a single su call per measurement segment).
+#
+# Reads, for the requested duration, the fuel-gauge coulomb counter (QH:QL registers 0x4d/0x4e in
+# fg_data), cell voltage (0x09), battery driver current, and GPU clock.
+# Shell builtins only inside the loop: spawning external processes per read would delay samples and
+# add CPU load right during an energy measurement.
+#
+# Android's mksh uses 32-bit integer math: time is tracked in microseconds from segment start
+# (fits up to ~35 min), never absolute nanoseconds.
+#
+# Output: "B <temp>", repeated "S <t0_us> <t1_us> [reg:val...] c:<uA> f:<kHz>", "E <temp>".
+FG='@FG@'
+B='@BAT@'
+G='@GPUFREQ@'
+T='@TEMP@'
+DUR=@DUR_US@
+t=
+[ -n "$T" ] && read -r t < "$T"
+echo "B $t"
+e=$EPOCHREALTIME
+s0=${e%.*}
+u0=$((10#${e#*.}))
+while :; do
+  e=$EPOCHREALTIME
+  t0=$(( (${e%.*} - s0) * 1000000 + 10#${e#*.} - u0 ))
+  [ "$t0" -ge "$DUR" ] && break
+  v=
+  if [ -n "$FG" ]; then
+    while IFS= read -r l; do
+      case "$l" in
+        0x09:*|0x4d:*|0x4e:*|0x4D:*|0x4E:*) set -- $l; v="$v $1$2" ;;
+      esac
+    done < "$FG"
+  fi
+  c=
+  f=
+  read -r c < "$B/current_now"
+  read -r f < "$G"
+  e=$EPOCHREALTIME
+  t1=$(( (${e%.*} - s0) * 1000000 + 10#${e#*.} - u0 ))
+  echo "S $t0 $t1$v c:$c f:$f"
+  [ -z "$FG" ] && sleep 0.1
+done
+t=
+[ -n "$T" ] && read -r t < "$T"
+echo "E $t"

@@ -1,0 +1,480 @@
+package com.exyvolt.app.core
+
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLSurface
+import android.opengl.GLES31
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
+
+data class GpuBenchResult(
+    val ok: Boolean,
+    val frames: Int,
+    val divergences: Int,
+    val ratePerSec: Double,
+    val minBatchMs: Double = 0.0,
+    val medianBatchMs: Double = 0.0,
+    val spreadPct: Double = 0.0,
+    val calibratedIters: Int = 0,
+    val goldenHash: Long? = null,
+    val error: String? = null
+)
+
+/**
+ * Self-contained OpenGL ES 3.1 / EGL14 GPU benchmark engine.
+ *
+ * Uses a persistent EGL session ([PersistentComputeRunner]) per frequency to avoid ANGLE/Vulkan
+ * context setup jitter and shader recompilation between undervolt steps.
+ */
+class GpuBenchEngine {
+
+    private class EglSession(val width: Int, val height: Int) {
+        val display: EGLDisplay
+        val context: EGLContext
+        val surface: EGLSurface
+
+        init {
+            display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            require(display != EGL14.EGL_NO_DISPLAY) { "EGL_NO_DISPLAY" }
+            val version = IntArray(2)
+            require(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize falhou" }
+
+            val cfgAttribs = intArrayOf(
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_RENDERABLE_TYPE, 0x00000040, // EGL_OPENGL_ES3_BIT_KHR
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_DEPTH_SIZE, 24,
+                EGL14.EGL_NONE
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val numCfg = IntArray(1)
+            require(EGL14.eglChooseConfig(display, cfgAttribs, 0, configs, 0, 1, numCfg, 0) && numCfg[0] > 0) {
+                "eglChooseConfig ES3 falhou"
+            }
+            val cfg = configs[0]!!
+
+            val ctxAttribs = intArrayOf(
+                EGL14.EGL_CONTEXT_CLIENT_VERSION, 3,
+                EGL14.EGL_NONE
+            )
+            context = EGL14.eglCreateContext(display, cfg, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+            require(context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext ES3 falhou" }
+
+            val surfAttribs = intArrayOf(
+                EGL14.EGL_WIDTH, width,
+                EGL14.EGL_HEIGHT, height,
+                EGL14.EGL_NONE
+            )
+            surface = EGL14.eglCreatePbufferSurface(display, cfg, surfAttribs, 0)
+            require(surface != EGL14.EGL_NO_SURFACE) { "eglCreatePbufferSurface falhou" }
+            require(EGL14.eglMakeCurrent(display, surface, surface, context)) { "eglMakeCurrent falhou" }
+        }
+
+        fun close() {
+            EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            EGL14.eglDestroySurface(display, surface)
+            EGL14.eglDestroyContext(display, context)
+            EGL14.eglTerminate(display)
+        }
+    }
+
+    private fun compileShader(type: Int, src: String): Int {
+        val sh = GLES31.glCreateShader(type)
+        GLES31.glShaderSource(sh, src)
+        GLES31.glCompileShader(sh)
+        val ok = IntArray(1)
+        GLES31.glGetShaderiv(sh, GLES31.GL_COMPILE_STATUS, ok, 0)
+        if (ok[0] == 0) {
+            val log = GLES31.glGetShaderInfoLog(sh)
+            GLES31.glDeleteShader(sh)
+            error("Erro ao compilar shader: $log")
+        }
+        return sh
+    }
+
+    private fun linkProgram(vararg shaders: Int): Int {
+        val prog = GLES31.glCreateProgram()
+        shaders.forEach { GLES31.glAttachShader(prog, it) }
+        GLES31.glLinkProgram(prog)
+        val ok = IntArray(1)
+        GLES31.glGetProgramiv(prog, GLES31.GL_LINK_STATUS, ok, 0)
+        shaders.forEach { GLES31.glDeleteShader(it) }
+        if (ok[0] == 0) {
+            val log = GLES31.glGetProgramInfoLog(prog)
+            GLES31.glDeleteProgram(prog)
+            error("Erro ao linkar programa GLES: $log")
+        }
+        return prog
+    }
+
+    private fun readSsboChecksum(bufBytes: Int): Long? {
+        val sampleBytes = minOf(bufBytes, 4096 * 4)
+        val mapped = GLES31.glMapBufferRange(
+            GLES31.GL_SHADER_STORAGE_BUFFER,
+            0,
+            sampleBytes,
+            GLES31.GL_MAP_READ_BIT
+        ) as? ByteBuffer ?: return null
+        mapped.order(ByteOrder.LITTLE_ENDIAN)
+        var hash = 0x811C9DC5L
+        var p = 0
+        while (p < sampleBytes) {
+            val v = mapped.getInt(p).toLong() and 0xFFFFFFFFL
+            hash = ((hash xor v) * 0x01000193L) and 0xFFFFFFFFL
+            p += 16
+        }
+        GLES31.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)
+        return hash
+    }
+
+    /**
+     * Persistent compute runner bound to a single thread so all steps of one target run without
+     * recreating the EGL context or recompiling shaders.
+     */
+    inner class PersistentComputeRunner(private val groups: Int = 1024) {
+        private var session: EglSession? = null
+        private var prog: Int = 0
+        private var ssbo: Int = 0
+        private var uItersLoc: Int = -1
+        private val bufBytes: Int = groups * 64 * 4
+
+        fun open() {
+            if (session != null) return
+            session = EglSession(16, 16)
+            val csSrc = """
+                #version 310 es
+                layout(local_size_x = 64) in;
+                layout(std430, binding = 0) buffer OutBuf { uint data[]; };
+                uniform int uIters;
+                void main() {
+                    uint idx = gl_GlobalInvocationID.x;
+                    float a = float((idx & 255u) + 1u) * 0.00390625;
+                    float b = 1.000123;
+                    float c = 0.999871;
+                    uint x = idx * 747796405u + 2891336453u;
+                    for (int i = 0; i < uIters; i++) {
+                        a = a * b + 0.000317;
+                        a = a * c + 0.000211;
+                        if (a > 4.0) a -= 3.5;
+                        x ^= x << 13u;
+                        x ^= x >> 17u;
+                        x ^= x << 5u;
+                    }
+                    data[idx] = floatBitsToUint(a) ^ x;
+                }
+            """.trimIndent()
+            prog = linkProgram(compileShader(GLES31.GL_COMPUTE_SHADER, csSrc))
+            val arr = IntArray(1)
+            GLES31.glGenBuffers(1, arr, 0)
+            ssbo = arr[0]
+            GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, ssbo)
+            GLES31.glBufferData(GLES31.GL_SHADER_STORAGE_BUFFER, bufBytes, null, GLES31.GL_DYNAMIC_READ)
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, ssbo)
+            GLES31.glUseProgram(prog)
+            uItersLoc = GLES31.glGetUniformLocation(prog, "uIters")
+        }
+
+        fun measure(
+            samples: Int = 5,
+            fixedIters: Int = 0,
+            expectedGolden: Long? = null
+        ): GpuBenchResult {
+            return try {
+                open()
+                // Each dispatch runs 30000 iters (~16 ms at 980 MHz, ~64 ms at 226 MHz: watchdog-safe).
+                // Chain N dispatches per sample (auto-calibrated to ~180 ms/sample) to keep noise < 0.5%.
+                val baseIters = 30000
+                GLES31.glUniform1i(uItersLoc, baseIters)
+                var dispatches = if (fixedIters > 0) fixedIters else 1
+                if (fixedIters <= 0) {
+                    GLES31.glDispatchCompute(groups, 1, 1)
+                    GLES31.glFinish()
+                    val t0 = System.nanoTime()
+                    GLES31.glDispatchCompute(groups, 1, 1)
+                    GLES31.glFinish()
+                    val probeMs = ((System.nanoTime() - t0) / 1e6).coerceAtLeast(1.0)
+                    dispatches = (180.0 / probeMs).toInt().coerceIn(2, 12)
+                }
+
+                // 2 warmup dispatches to stabilize the pipeline and wake the GPU from IFPO.
+                repeat(2) {
+                    GLES31.glDispatchCompute(groups, 1, 1)
+                    GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
+                }
+                GLES31.glFinish()
+
+                val timesNs = LongArray(samples)
+                for (i in 0 until samples) {
+                    val t0 = System.nanoTime()
+                    repeat(dispatches) {
+                        GLES31.glDispatchCompute(groups, 1, 1)
+                        GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
+                    }
+                    GLES31.glFinish()
+                    timesNs[i] = System.nanoTime() - t0
+                    val err = GLES31.glGetError()
+                    if (err != GLES31.GL_NO_ERROR) {
+                        return GpuBenchResult(false, i, 0, 0.0, error = "GL error 0x${err.toString(16)}")
+                    }
+                }
+
+                val hash = readSsboChecksum(bufBytes)
+                val refGolden = expectedGolden ?: hash
+                val divergences = if (refGolden != null && hash != null && hash != refGolden) 1 else 0
+
+                val sorted = timesNs.sorted()
+                val minNs = sorted.first().coerceAtLeast(1L)
+                val medNs = sorted[sorted.size / 2].coerceAtLeast(1L)
+                val maxNs = sorted.last().coerceAtLeast(1L)
+                val spreadPct = ((maxNs - minNs).toDouble() / minNs.toDouble()) * 100.0
+
+                GpuBenchResult(
+                    ok = divergences == 0,
+                    frames = samples,
+                    divergences = divergences,
+                    ratePerSec = 1e9 / minNs.toDouble(),
+                    minBatchMs = minNs / 1e6,
+                    medianBatchMs = medNs / 1e6,
+                    spreadPct = spreadPct,
+                    calibratedIters = dispatches,
+                    goldenHash = refGolden
+                )
+            } catch (exc: Throwable) {
+                GpuBenchResult(false, 0, 0, 0.0, error = exc.message ?: "Erro GLES compute")
+            }
+        }
+
+        fun close() {
+            runCatching {
+                if (ssbo != 0) GLES31.glDeleteBuffers(1, intArrayOf(ssbo), 0)
+                if (prog != 0) GLES31.glDeleteProgram(prog)
+                session?.close()
+            }
+            ssbo = 0
+            prog = 0
+            session = null
+        }
+    }
+
+    /**
+     * Deterministic 3D scene (60k triangles, mipmapped texture, depth test, alpha blending).
+     * Identical frames yield the same checksum; any mismatch indicates a GPU computation error.
+     * Must be created, drawn, and closed on the same EGL thread.
+     */
+    private inner class Render3dScene(val size: Int, private val triangles: Int) {
+        private val prog: Int
+        private val texId = IntArray(1)
+        private val readBuf = ByteBuffer.allocateDirect(size * size * 4).order(ByteOrder.LITTLE_ENDIAN)
+
+        init {
+            val vsSrc = """
+                #version 310 es
+                uniform int uTotal;
+                out vec2 vUv;
+                out vec4 vCol;
+                void main() {
+                    int tri = gl_VertexID / 3;
+                    int corner = gl_VertexID % 3;
+                    float f = float(tri) / float(uTotal);
+                    float a = f * 62.831853 + float(corner) * 2.094395;
+                    float r = 0.15 + 0.78 * fract(f * 37.0);
+                    float cx = cos(f * 19.0) * 0.25;
+                    float cy = sin(f * 23.0) * 0.25;
+                    vec2 pos = vec2(cx + cos(a) * r, cy + sin(a) * r);
+                    float z = fract(f * 13.0) * 2.0 - 1.0;
+                    gl_Position = vec4(pos, z, 1.0);
+                    vUv = pos * 0.5 + 0.5;
+                    vCol = vec4(fract(f * 7.0), fract(f * 11.0), fract(f * 17.0), 0.35);
+                }
+            """.trimIndent()
+
+            val fsSrc = """
+                #version 310 es
+                precision mediump float;
+                uniform sampler2D uTex;
+                in vec2 vUv;
+                in vec4 vCol;
+                out vec4 fragColor;
+                void main() {
+                    vec4 t = texture(uTex, vUv * 4.0);
+                    fragColor = vec4(mix(t.rgb, vCol.rgb, 0.45), vCol.a);
+                }
+            """.trimIndent()
+
+            prog = linkProgram(
+                compileShader(GLES31.GL_VERTEX_SHADER, vsSrc),
+                compileShader(GLES31.GL_FRAGMENT_SHADER, fsSrc)
+            )
+
+            GLES31.glGenTextures(1, texId, 0)
+            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, texId[0])
+            val texBuf = ByteBuffer.allocateDirect(256 * 256 * 4)
+            for (y in 0 until 256) {
+                for (x in 0 until 256) {
+                    texBuf.put(((x xor y) and 0xFF).toByte())
+                    texBuf.put(((x * 3 + y) and 0xFF).toByte())
+                    texBuf.put(((x + y * 5) and 0xFF).toByte())
+                    texBuf.put(0xFF.toByte())
+                }
+            }
+            texBuf.flip()
+            GLES31.glTexImage2D(GLES31.GL_TEXTURE_2D, 0, GLES31.GL_RGBA, 256, 256, 0, GLES31.GL_RGBA, GLES31.GL_UNSIGNED_BYTE, texBuf)
+            GLES31.glGenerateMipmap(GLES31.GL_TEXTURE_2D)
+            GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MIN_FILTER, GLES31.GL_LINEAR_MIPMAP_LINEAR)
+            GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MAG_FILTER, GLES31.GL_LINEAR)
+
+            GLES31.glViewport(0, 0, size, size)
+            GLES31.glEnable(GLES31.GL_DEPTH_TEST)
+            GLES31.glEnable(GLES31.GL_BLEND)
+            GLES31.glBlendFunc(GLES31.GL_SRC_ALPHA, GLES31.GL_ONE_MINUS_SRC_ALPHA)
+
+            GLES31.glUseProgram(prog)
+            GLES31.glUniform1i(GLES31.glGetUniformLocation(prog, "uTotal"), triangles)
+            GLES31.glUniform1i(GLES31.glGetUniformLocation(prog, "uTex"), 0)
+        }
+
+        /** Renders one frame ([passes] draws of the scene) and waits for GPU completion; returns glGetError. */
+        fun drawFrame(passes: Int = 1): Int {
+            GLES31.glClearColor(0.05f, 0.07f, 0.10f, 1.0f)
+            GLES31.glClear(GLES31.GL_COLOR_BUFFER_BIT or GLES31.GL_DEPTH_BUFFER_BIT)
+            repeat(passes) { GLES31.glDrawArrays(GLES31.GL_TRIANGLES, 0, triangles * 3) }
+            GLES31.glFinish()
+            return GLES31.glGetError()
+        }
+
+        /** FNV-1a checksum of the current framebuffer (sampled 1 every 16 pixels). */
+        fun hashFrame(): Long {
+            readBuf.clear()
+            GLES31.glReadPixels(0, 0, size, size, GLES31.GL_RGBA, GLES31.GL_UNSIGNED_BYTE, readBuf)
+            var hash = 0x811C9DC5L
+            var p = 0
+            val limit = size * size * 4
+            while (p < limit) {
+                val v = readBuf.getInt(p).toLong() and 0xFFFFFFFFL
+                hash = ((hash xor v) * 0x01000193L) and 0xFFFFFFFFL
+                p += 64
+            }
+            return hash
+        }
+
+        fun close() {
+            GLES31.glDeleteTextures(1, texId, 0)
+            GLES31.glDeleteProgram(prog)
+        }
+    }
+
+    /**
+     * Full 3D rendering validation (60,000 triangles + mipmapped texture + depth test + alpha
+     * blending + per-frame FNV-1a checksum via glReadPixels).
+     */
+    suspend fun runRender3dBench(
+        durationMs: Long = 5000L,
+        triangles: Int = 60_000
+    ): GpuBenchResult = withContext(Dispatchers.Default) {
+        var session: EglSession? = null
+        var scene: Render3dScene? = null
+        try {
+            val size = 512
+            session = EglSession(size, size)
+            scene = Render3dScene(size, triangles)
+
+            var golden: Long? = null
+            var frames = 0
+            var divergences = 0
+            val startNs = System.nanoTime()
+            val deadlineNs = startNs + durationMs * 1_000_000L
+
+            while (System.nanoTime() < deadlineNs && coroutineContext.isActive) {
+                val err = scene.drawFrame()
+                if (err != GLES31.GL_NO_ERROR) {
+                    return@withContext GpuBenchResult(false, frames, divergences, 0.0, error = "GL render error 0x${err.toString(16)}")
+                }
+                val hash = scene.hashFrame()
+                if (golden == null) golden = hash else if (golden != hash) divergences++
+                frames++
+            }
+
+            val elapsedSec = ((System.nanoTime() - startNs) / 1e9).coerceAtLeast(0.001)
+            GpuBenchResult(
+                ok = frames > 0 && divergences == 0,
+                frames = frames,
+                divergences = divergences,
+                ratePerSec = frames / elapsedSec
+            )
+        } catch (exc: Throwable) {
+            GpuBenchResult(false, 0, 0, 0.0, error = exc.message ?: "Erro GLES render 3D")
+        } finally {
+            runCatching { scene?.close() }
+            runCatching { session?.close() }
+        }
+    }
+
+    /** Continuous workload counters read by another coroutine while the workload runs. */
+    class RenderLoadCounters {
+        val frames = AtomicLong(0)
+        /** Frames verified and count of checksum mismatches against the first frame (GPU compute error). */
+        val checkedFrames = AtomicLong(0)
+        val divergences = AtomicLong(0)
+        /** Paused: GPU stays idle (unloaded baseline). */
+        @Volatile var paused = false
+        @Volatile var started = false
+        @Volatile var error: String? = null
+    }
+
+    /**
+     * Continuous 3D workload until coroutine cancellation: each frame draws the scene [passes] times
+     * and checks the FNV-1a checksum every [checkEvery] frames. Never suspends inside the loop so it
+     * stays pinned to one thread (required by the EGL context).
+     */
+    suspend fun runRender3dLoad(
+        counters: RenderLoadCounters,
+        triangles: Int = 60_000,
+        passes: Int = 4,
+        checkEvery: Int = 8
+    ) = withContext(Dispatchers.Default) {
+        var session: EglSession? = null
+        var scene: Render3dScene? = null
+        try {
+            val size = 512
+            session = EglSession(size, size)
+            scene = Render3dScene(size, triangles)
+            var golden: Long? = null
+            var n = 0L
+            counters.started = true
+            while (coroutineContext.isActive) {
+                if (counters.paused) {
+                    Thread.sleep(5)
+                    continue
+                }
+                val err = scene.drawFrame(passes)
+                if (err != GLES31.GL_NO_ERROR) {
+                    counters.error = "GL render error 0x${err.toString(16)}"
+                    break
+                }
+                n++
+                counters.frames.incrementAndGet()
+                if (n % checkEvery == 0L) {
+                    val hash = scene.hashFrame()
+                    counters.checkedFrames.incrementAndGet()
+                    if (golden == null) golden = hash else if (hash != golden) counters.divergences.incrementAndGet()
+                }
+            }
+        } catch (exc: Throwable) {
+            if (exc is kotlinx.coroutines.CancellationException) throw exc
+            counters.error = exc.message ?: "Erro GLES na carga 3D"
+        } finally {
+            runCatching { scene?.close() }
+            runCatching { session?.close() }
+        }
+    }
+}

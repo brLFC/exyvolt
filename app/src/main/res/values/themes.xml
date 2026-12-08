@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.ExyVolt" parent="android:Theme.Material.NoActionBar">
+        <!-- Window background matches app background: avoids gray flash between splash and first frame -->
+        <item name="android:windowBackground">@color/exy_window_bg</item>
+        <item name="android:windowSplashScreenBackground">@color/exy_window_bg</item>
+    </style>
+</resources>

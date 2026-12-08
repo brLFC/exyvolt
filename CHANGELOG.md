@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to ExyVolt are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to Semantic Versioning with pre-release tags (`0.0.1-beta`, etc.).
+
+## [Unreleased]
+
+## [0.0.1-beta] - 2026-12-07
+
+First Beta release (`versionCode = 1`, signed with the dedicated ExyVolt release keystore).
+
+### Added
+- **Multi-SoC Exynos Architecture**:
+  - Dedicated `ChipProfile` support for **Exynos 2600** (`s5e9965`, `android16-6.12`), **Exynos 2400** (`s5e9945`, `android14-6.1`), and **Exynos 1580** (`s5e8855`, `android15-6.6`).
+  - Automatic ELF64 `.ko` patching (`Auto-Adapt`) for `vermagic` and KMI symbol CRCs inside private app storage, plus mandatory read-only kernel load/unload verification before unlocking hardware controls.
+  - Sanitized support-log collector (`SupportLog`) covering device properties, exported symbols, kprobe targets, OPP tables, reboot diagnostics, and ECT/kernel config annexes.
+- **GPU Auto-Sweep & Undervolting**:
+  - Pointwise CLDVFS sweep (`PointSweep`) on Exynos 2600 and per-clock interpolated sweep (`SegmentSweep`) on Exynos 2400 and 1580, with GLES 3.1 compute/render Phase 2 validation.
+  - `GuardTimeline` delayed-hang attribution and `SweepCrash` post-reboot crash reports with automatic per-clock reboot caps.
+  - 15-second live confirmation dialog with automatic rollback and `te_gguard` kprobe recovery protection.
+  - Manual point-by-point `fvmap` editor for GPU and CPU clusters (CPU capped and never auto-applied at boot).
+  - Optional KernelSU / Magisk boot module with 10-minute anti-bootloop protection and per-chip boot script generation.
+- **Silicon DNA**:
+  - Real-world UV savings benchmark using 6 A-B-B-A blocks, 95% Student-t confidence interval, MAX77775 coulomb counter integration (`QH:QL`) with driver-current fallback, and shareable PNG report export.
+- **Power, Thermal & Silicon Diagnostics (X-Ray)**:
+  - Per-block dynamic power breakdown (Exynos Profiler coefficients, zero uncalibrated leakage distortion) with A-B-B-A CPU battery calibration and battery-reconciled SoC attribution (`SocAttribution`) under heavy CPU or GPU load.
+  - Live PMIC voltage rail viewer (`te_rail`) for ESCA (Exynos 2600, 1580) and ACPM (Exynos 2400).
+  - Battery telemetry and Samsung CISD health history.
+  - Instant SIOP toggle (`ssrm.disable`) with automatic SDHMS restart and pending-state detection (`SiopSync`), plus Battery Bypass (Slate Mode).
+  - Read-only Silicon Quality (`te_asv`): ASV groups, ASV-G3 fuse decoding (Exynos 2600), and cross-checks against ECT and boot OPP tables.
+- **Clocks & Governors (System)**:
+  - Per-domain CPU and GPU min/max sliders with per-boot user request persistence (`ClockRequests`) and thermal/system cap attribution (`thermal-cpufreq-*`, `thermal-gpufreq-0`).
+  - CPU governor selector and `sgpu` sub-governor selector (`conservative`, `interactive`, `profiler`, `static`), protecting against generic GPU devfreq kernel panics.
+- **UI & Build Infrastructure**:
+  - Frosted-glass Jetpack Compose UI with customizable Dashboard cards, live 8-bit MHz-vs-mV oscilloscope, persistent single-session root shell (`RootSession`), and R8 release shrinking (`-dontobfuscate`).
+- **Project Restructuring**:
+  - Migrated to dedicated release signing (`keystore.properties`), reset `versionCode` to `1`, translated codebase comments and documentation to English with bilingual READMEs, and licensed under GPL-3.0 (app) / GPL-2.0 (`kmod/`).
