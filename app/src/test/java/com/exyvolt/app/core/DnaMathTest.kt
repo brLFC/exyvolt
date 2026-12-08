@@ -200,4 +200,25 @@ class DnaMathTest {
         assertNull(DnaMath.neighborKhz(700000, levels))
         assertNotNull(DnaMath.neighborKhz(980000, levels))
     }
+
+    @Test
+    fun sampledDriverPowerUsesPerSampleLoadedVoltageWhenPresent() {
+        // Without fg_data (e.g. Exynos 1580 s2mf301), dna_sample.sh emits v:<uV> alongside c:<uA>.
+        val raw = """
+            B 32000
+            S 0 1000 c:-1000000 v:3800000 f:864000
+            S 100000 101000 c:-2000000 v:3600000 f:864000
+            E 33000
+        """.trimIndent()
+        val parsed = DnaMath.parseSegment(raw)
+        assertEquals(2, parsed.samples.size)
+        assertEquals(3_800_000, parsed.samples[0].vbatUv)
+        assertEquals(3_600_000, parsed.samples[1].vbatUv)
+        // Mean instantaneous power: (1000 mA * 3.8 V + 2000 mA * 3.6 V) / 2 = (3800 + 7200) / 2 = 5500 mW.
+        // Using idle fallback voltage (4.2 V) would have wrongly reported 6300 mW.
+        val seg = DnaMath.segmentPower(parsed.samples, lsbMah = null, fallbackVoltageV = 4.2, rawInMa = false)!!
+        assertEquals(DnaMath.Source.SAMPLED, seg.source)
+        assertEquals(5500.0, seg.powerMw, 1e-6)
+        assertEquals(3.7, seg.voltageV, 1e-6)
+    }
 }

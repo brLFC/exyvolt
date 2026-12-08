@@ -42,7 +42,6 @@ data class ExyPalette(
     val popoverBg: Color,
     val popoverInk: Color,
     val track: Color,
-    val trace: Color,
     val aura1: Color,
     val aura2: Color,
     /** Third background ambient glow (cool violet), bottom-left. */
@@ -83,7 +82,6 @@ val TitaniumCobaltPalette = ExyPalette(
     popoverBg = Color(0xF50F141F),
     popoverInk = Color(0xFFF5F9FF),
     track = Color(0x20E2ECFA),
-    trace = Color(0x152196F3),
     aura1 = Color(0x401D8CF8),
     aura2 = Color(0x2E38BDF8),
     aura3 = Color(0x2E7C5CFF),

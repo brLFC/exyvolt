@@ -98,7 +98,8 @@ object BatteryMath {
     val SLOW_KEYS = setOf("fg_asoc")
 
     /** [fresh] read without [SLOW_KEYS], carrying over their previous values from [prev]. */
-    fun keepSlow(fresh: BatteryDetails, prev: BatteryDetails?): BatteryDetails = fresh.copy(asocPct = prev?.asocPct)
+    fun keepSlow(fresh: BatteryDetails, prev: BatteryDetails?): BatteryDetails =
+        fresh.copy(asocPct = fresh.asocPct ?: prev?.asocPct)
 
     private val CISD_RE = Regex(""""([A-Z0-9_]+)"\s*:\s*"(-?\d+)"""")
 
@@ -135,7 +136,7 @@ object BatteryMath {
         fun i(k: String) = s(k)?.split(Regex("\\s+"))?.firstOrNull()?.toIntOrNull()
         val cisd = parseCisd(cisdRaw)
         val daily = parseCisd(cisdDailyRaw)
-        val history = if (cisd.isEmpty()) null else BatteryHistory(
+        val history = if (cisd.isEmpty() && daily.isEmpty()) null else BatteryHistory(
             fullCharges = cisd["FULL_CNT"],
             wiredConnections = cisd["WIRE_CNT"],
             wirelessConnections = cisd["WIRELESS_CNT"],

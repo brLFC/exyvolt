@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.0.2-beta] - 2026-12-08
+
+Multi-SoC parity and porting-diagnostics release (`versionCode = 2`), hardware-validated on Exynos 2600 (SM-S947B), Exynos 2400 (SM-S926B), and Exynos 1580 (SM-A566E).
+
+### Added
+- **Exynos 2400 (`s5e9945`) & Exynos 1580 (`s5e8855`) Silicon Quality Parity**:
+  - Full ASV OTP fuse decoding (`asv_s5e9945.h` 21-domain layout including `rawVer == 0 -> 3`; `asv_s5e8855.h` 12-domain `base + modify` nibble layout) and ECT `V*`/`M*` table parsing for voltage margins, max frequency caps, and OTP-vs-kernel cross-checks.
+- **Exynos 1580 Power Calibration Parity & Loaded VBAT Sampling**:
+  - Automatic fallback to concurrent driver ADC current + voltage sampling (`Source.SAMPLED`, 6 s segments) on devices without MAX77775 `fg_data` (e.g., `s2mf301`), using per-sample instantaneous `I_i * V_i` in both Silicon DNA and Power Calibration to eliminate load voltage-sag bias.
+- **Porting-Grade Support Log (`SupportLog`)**:
+  - Added read-only probes for `get_esca`, safe chip/SoC revisions, kernel ABI flags (`CONFIG_MODVERSIONS`, `CFI_CLANG`, `SHADOW_CALL_STACK`, `LTO_CLANG`, `KPROBES`, page size), `dsufreq`, full `sgpu`/`mali` `interface/*` and busy/utilization nodes, thermal cooling devices, SDHMS/SIOP state, battery/fuel-gauge nodes, and DT PMIC rail offsets/names.
+  - Added automatic `## RESUMO DE PORTABILIDADE` readiness summary to support logs for single-capture onboarding of new SoCs and kernels.
+
+### Fixed
+- **Exynos 2400 GPU Power Attribution**: Compensated `devfreq/interface/time_in_state` IFPO residency inflation using `/sys/kernel/gpu/gpu_busy` (fallback `interface/current_utilization`), allowing `SocAttribution` to learn idle battery baseline cleanly on Exynos 2400.
+- **Codebase Audit Hardening**:
+  - Fixed cancellation propagation (`CancellationException`), GPU benchmark thread-safety and GL teardown, `FuelGaugeProbe` deduplication, `BatteryInfo` CISD parsing edge cases, `FvmapMath`/`CurveCards` domain handling, and `KernelViewModel` stale-state and lifecycle cleanup.
+  - Removed dead code, unused imports, and stale documentation references.
+
 ## [0.0.1-beta] - 2026-12-07
 
 First Beta release (`versionCode = 1`, signed with the dedicated ExyVolt release keystore).

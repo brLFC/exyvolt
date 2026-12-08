@@ -10,11 +10,11 @@ To port ExyVolt to a new Samsung Exynos SoC, you need:
 
 ## Step 1: Analyze the Support Log
 
-The support log provides everything needed to verify feasibility before writing a line of kernel C:
-- **Device & KMI**: `ro.soc.model`, `uname -r`, vendor module `vermagic`, and `struct module` size.
+The support log starts with an automatic **`## RESUMO DE PORTABILIDADE`** digest and provides everything needed to verify feasibility before writing a line of kernel C:
+- **Device & KMI**: `ro.soc.model`, `chip_product_id`/`evt_ver`, `uname -r`, kernel ABI flags (`CONFIG_MODVERSIONS`, `CONFIG_KPROBES`, `CONFIG_CFI_CLANG`, `CONFIG_SHADOW_CALL_STACK`, page size), vendor module `vermagic`, and `struct module` size.
 - **Exported Symbols & kprobe Targets**: Confirms availability of `get_fvmap_base`, `cal_dfs_set_rate`, `cal_dfs_cached_get_rate`, `cal_asv_get_grp`, `register_kprobe`, `amdgpu_device_gpu_recover`, and (for ESCA chips) `get_esca_dump_addr`.
-- **Topology**: `cpufreq/policy*`, GPU devfreq path (`*.sgpu`), available frequencies, thermal zones, and battery driver current units (`mA` vs `uA`).
-- **Tables & Config**: Boot OPP tables (`debugfs/opp`), `/proc/config.gz`, and the full ECT dump (`ect/all_dump`).
+- **Topology & Sensors**: `cpufreq/policy*`, GPU devfreq path (`*.sgpu`), `<devfreq>/interface/*` governors/utilization/`dvfs_table`/`time_in_state`, `gpu_clock_stats` & `gpu_busy`, thermal zones & cooling devices, `dsufreq`, and battery `current_now` units (`mA` vs `uA`) plus fuel-gauge attributes.
+- **Tables, DT Rail Offsets & Config**: Device-tree `power-rail-offset`/`regulator-offset`/`power-rail-names`, boot OPP tables (`debugfs/opp`), `/proc/config.gz`, and the full ECT dump (`ect/all_dump`).
 
 ## Step 2: Author the Kernel Modules (`kmod/<soc>/`)
 

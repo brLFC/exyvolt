@@ -2,6 +2,7 @@ package com.exyvolt.app.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BatteryMathTest {
@@ -118,7 +119,23 @@ class BatteryMathTest {
         assertEquals(79, merged.levelPct)
         assertEquals(fast.copy(asocPct = 99), merged)
         assertNull(BatteryMath.keepSlow(fast, null).asocPct)
+        // Fresh read that already has asocPct must not be overwritten when prev is null.
+        assertEquals(99, BatteryMath.keepSlow(full, null).asocPct)
+        // Daily-only CISD data still builds a history object.
+        val dailyOnly = BatteryMath.parse(kv, null, daily)
+        assertEquals(2, dailyOnly.history?.todayFullCharges)
         // Every slow attribute must be included in the full read list.
         assertEquals(BatteryMath.SLOW_KEYS, BatteryMath.SLOW_KEYS.filter { it in BatteryMath.SYSFS_KEYS }.toSet())
+    }
+
+    @Test
+    fun fuelGaugeProbeParsesTaggedBatteryProblemSafely() {
+        // Missing/empty battery/status must not swallow ac/online=1 into status.
+        val pluggedMissingStatus = "ST=\nON=1\nON=0\nON=0\nON=0\n"
+        assertTrue(FuelGaugeProbe.parseBatteryProblem(pluggedMissingStatus, "o teste")!!.contains("Desconecte"))
+        val cleanDischarge = "ST=Discharging\nON=0\nON=0\nON=0\nON=0\n"
+        assertNull(FuelGaugeProbe.parseBatteryProblem(cleanDischarge, "o teste"))
+        val paused = "ST=Not charging\nON=0\nON=0\nON=0\nON=0\n"
+        assertTrue(FuelGaugeProbe.parseBatteryProblem(paused, "o teste")!!.contains("Not charging"))
     }
 }

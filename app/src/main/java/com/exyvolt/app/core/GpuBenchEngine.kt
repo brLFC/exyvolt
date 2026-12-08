@@ -6,6 +6,7 @@ import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.opengl.GLES31
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -46,38 +47,49 @@ class GpuBenchEngine {
             val version = IntArray(2)
             require(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize falhou" }
 
-            val cfgAttribs = intArrayOf(
-                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-                EGL14.EGL_RENDERABLE_TYPE, 0x00000040, // EGL_OPENGL_ES3_BIT_KHR
-                EGL14.EGL_RED_SIZE, 8,
-                EGL14.EGL_GREEN_SIZE, 8,
-                EGL14.EGL_BLUE_SIZE, 8,
-                EGL14.EGL_ALPHA_SIZE, 8,
-                EGL14.EGL_DEPTH_SIZE, 24,
-                EGL14.EGL_NONE
-            )
-            val configs = arrayOfNulls<EGLConfig>(1)
-            val numCfg = IntArray(1)
-            require(EGL14.eglChooseConfig(display, cfgAttribs, 0, configs, 0, 1, numCfg, 0) && numCfg[0] > 0) {
-                "eglChooseConfig ES3 falhou"
+            var ctx: EGLContext = EGL14.EGL_NO_CONTEXT
+            var surf: EGLSurface = EGL14.EGL_NO_SURFACE
+            try {
+                val cfgAttribs = intArrayOf(
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                    EGL14.EGL_RENDERABLE_TYPE, 0x00000040, // EGL_OPENGL_ES3_BIT_KHR
+                    EGL14.EGL_RED_SIZE, 8,
+                    EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_DEPTH_SIZE, 24,
+                    EGL14.EGL_NONE
+                )
+                val configs = arrayOfNulls<EGLConfig>(1)
+                val numCfg = IntArray(1)
+                require(EGL14.eglChooseConfig(display, cfgAttribs, 0, configs, 0, 1, numCfg, 0) && numCfg[0] > 0) {
+                    "eglChooseConfig ES3 falhou"
+                }
+                val cfg = configs[0]!!
+
+                val ctxAttribs = intArrayOf(
+                    EGL14.EGL_CONTEXT_CLIENT_VERSION, 3,
+                    EGL14.EGL_NONE
+                )
+                ctx = EGL14.eglCreateContext(display, cfg, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+                require(ctx != EGL14.EGL_NO_CONTEXT) { "eglCreateContext ES3 falhou" }
+
+                val surfAttribs = intArrayOf(
+                    EGL14.EGL_WIDTH, width,
+                    EGL14.EGL_HEIGHT, height,
+                    EGL14.EGL_NONE
+                )
+                surf = EGL14.eglCreatePbufferSurface(display, cfg, surfAttribs, 0)
+                require(surf != EGL14.EGL_NO_SURFACE) { "eglCreatePbufferSurface falhou" }
+                require(EGL14.eglMakeCurrent(display, surf, surf, ctx)) { "eglMakeCurrent falhou" }
+            } catch (exc: Throwable) {
+                if (surf != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surf)
+                if (ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, ctx)
+                EGL14.eglTerminate(display)
+                throw exc
             }
-            val cfg = configs[0]!!
-
-            val ctxAttribs = intArrayOf(
-                EGL14.EGL_CONTEXT_CLIENT_VERSION, 3,
-                EGL14.EGL_NONE
-            )
-            context = EGL14.eglCreateContext(display, cfg, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
-            require(context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext ES3 falhou" }
-
-            val surfAttribs = intArrayOf(
-                EGL14.EGL_WIDTH, width,
-                EGL14.EGL_HEIGHT, height,
-                EGL14.EGL_NONE
-            )
-            surface = EGL14.eglCreatePbufferSurface(display, cfg, surfAttribs, 0)
-            require(surface != EGL14.EGL_NO_SURFACE) { "eglCreatePbufferSurface falhou" }
-            require(EGL14.eglMakeCurrent(display, surface, surface, context)) { "eglMakeCurrent falhou" }
+            context = ctx
+            surface = surf
         }
 
         fun close() {
@@ -125,16 +137,19 @@ class GpuBenchEngine {
             sampleBytes,
             GLES31.GL_MAP_READ_BIT
         ) as? ByteBuffer ?: return null
-        mapped.order(ByteOrder.LITTLE_ENDIAN)
-        var hash = 0x811C9DC5L
-        var p = 0
-        while (p < sampleBytes) {
-            val v = mapped.getInt(p).toLong() and 0xFFFFFFFFL
-            hash = ((hash xor v) * 0x01000193L) and 0xFFFFFFFFL
-            p += 16
+        return try {
+            mapped.order(ByteOrder.LITTLE_ENDIAN)
+            var hash = 0x811C9DC5L
+            var p = 0
+            while (p < sampleBytes) {
+                val v = mapped.getInt(p).toLong() and 0xFFFFFFFFL
+                hash = ((hash xor v) * 0x01000193L) and 0xFFFFFFFFL
+                p += 16
+            }
+            hash
+        } finally {
+            GLES31.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)
         }
-        GLES31.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)
-        return hash
     }
 
     /**
@@ -150,38 +165,44 @@ class GpuBenchEngine {
 
         fun open() {
             if (session != null) return
-            session = EglSession(16, 16)
-            val csSrc = """
-                #version 310 es
-                layout(local_size_x = 64) in;
-                layout(std430, binding = 0) buffer OutBuf { uint data[]; };
-                uniform int uIters;
-                void main() {
-                    uint idx = gl_GlobalInvocationID.x;
-                    float a = float((idx & 255u) + 1u) * 0.00390625;
-                    float b = 1.000123;
-                    float c = 0.999871;
-                    uint x = idx * 747796405u + 2891336453u;
-                    for (int i = 0; i < uIters; i++) {
-                        a = a * b + 0.000317;
-                        a = a * c + 0.000211;
-                        if (a > 4.0) a -= 3.5;
-                        x ^= x << 13u;
-                        x ^= x >> 17u;
-                        x ^= x << 5u;
+            val s = EglSession(16, 16)
+            session = s
+            try {
+                val csSrc = """
+                    #version 310 es
+                    layout(local_size_x = 64) in;
+                    layout(std430, binding = 0) buffer OutBuf { uint data[]; };
+                    uniform int uIters;
+                    void main() {
+                        uint idx = gl_GlobalInvocationID.x;
+                        float a = float((idx & 255u) + 1u) * 0.00390625;
+                        float b = 1.000123;
+                        float c = 0.999871;
+                        uint x = idx * 747796405u + 2891336453u;
+                        for (int i = 0; i < uIters; i++) {
+                            a = a * b + 0.000317;
+                            a = a * c + 0.000211;
+                            if (a > 4.0) a -= 3.5;
+                            x ^= x << 13u;
+                            x ^= x >> 17u;
+                            x ^= x << 5u;
+                        }
+                        data[idx] = floatBitsToUint(a) ^ x;
                     }
-                    data[idx] = floatBitsToUint(a) ^ x;
-                }
-            """.trimIndent()
-            prog = linkProgram(compileShader(GLES31.GL_COMPUTE_SHADER, csSrc))
-            val arr = IntArray(1)
-            GLES31.glGenBuffers(1, arr, 0)
-            ssbo = arr[0]
-            GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, ssbo)
-            GLES31.glBufferData(GLES31.GL_SHADER_STORAGE_BUFFER, bufBytes, null, GLES31.GL_DYNAMIC_READ)
-            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, ssbo)
-            GLES31.glUseProgram(prog)
-            uItersLoc = GLES31.glGetUniformLocation(prog, "uIters")
+                """.trimIndent()
+                prog = linkProgram(compileShader(GLES31.GL_COMPUTE_SHADER, csSrc))
+                val arr = IntArray(1)
+                GLES31.glGenBuffers(1, arr, 0)
+                ssbo = arr[0]
+                GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, ssbo)
+                GLES31.glBufferData(GLES31.GL_SHADER_STORAGE_BUFFER, bufBytes, null, GLES31.GL_DYNAMIC_READ)
+                GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, ssbo)
+                GLES31.glUseProgram(prog)
+                uItersLoc = GLES31.glGetUniformLocation(prog, "uIters")
+            } catch (exc: Throwable) {
+                close()
+                throw exc
+            }
         }
 
         fun measure(
@@ -412,6 +433,7 @@ class GpuBenchEngine {
                 ratePerSec = frames / elapsedSec
             )
         } catch (exc: Throwable) {
+            if (exc is CancellationException) throw exc
             GpuBenchResult(false, 0, 0, 0.0, error = exc.message ?: "Erro GLES render 3D")
         } finally {
             runCatching { scene?.close() }
@@ -470,7 +492,7 @@ class GpuBenchEngine {
                 }
             }
         } catch (exc: Throwable) {
-            if (exc is kotlinx.coroutines.CancellationException) throw exc
+            if (exc is CancellationException) throw exc
             counters.error = exc.message ?: "Erro GLES na carga 3D"
         } finally {
             runCatching { scene?.close() }

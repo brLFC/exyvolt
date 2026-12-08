@@ -69,9 +69,11 @@ sealed class SweepPlan(
             val out = g3d.map { it.origUv }.toMutableList()
             targets.forEach { t ->
                 val idx = t.points.single()
-                out[idx] = g3d[idx].origUv - (limits[t.khz] ?: 0) * HardwareSpec.STEP_UV
+                val floorSteps = ((g3d[idx].origUv - HardwareSpec.FLOOR_UV) / HardwareSpec.STEP_UV).coerceAtLeast(0)
+                val drop = (limits[t.khz] ?: 0).coerceIn(0, minOf(HardwareSpec.MAX_GPU_DROP_STEPS, floorSteps))
+                out[idx] = (g3d[idx].origUv - drop * HardwareSpec.STEP_UV).coerceAtLeast(HardwareSpec.FLOOR_UV)
             }
-            derived.forEach { (i, from) -> out[i] = minOf(g3d[i].origUv, out[from]) }
+            derived.forEach { (i, from) -> out[i] = minOf(g3d[i].origUv, out[from]).coerceAtLeast(HardwareSpec.FLOOR_UV) }
             return out
         }
     }

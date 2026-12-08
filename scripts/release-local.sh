@@ -42,11 +42,11 @@ MAPPING="$ROOT/app/build/outputs/mapping/release/mapping.txt"
 [ -f "$APK" ] || { echo "APK not found: $APK" >&2; exit 1; }
 
 if command -v aapt2 >/dev/null 2>&1; then
-  BADGING=$(aapt2 dump badging "$APK" | head -n1)
+  BADGING=$(aapt2 dump badging "$APK" | sed -n '1p')
   echo "==> Built: $BADGING"
   VNAME=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
 else
-  VNAME=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n1)
+  VNAME=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | sed -n '1p')
 fi
 [ -n "$VNAME" ] || { echo "Could not determine versionName" >&2; exit 1; }
 

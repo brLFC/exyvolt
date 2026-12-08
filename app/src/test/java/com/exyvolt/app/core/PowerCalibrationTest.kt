@@ -122,6 +122,10 @@ class PowerCalibrationTest {
         val partial = PowerCalibration.decode("1|1|k|CPUCL3,9.5,0,4,1,1;CPUCL0,1.1,NaN,4,1,1")!!
         assertEquals(listOf("CPUCL0"), partial.factors.map { it.domain })
         assertTrue(partial.factors.single().ci95.isNaN())
+        assertEquals(DnaMath.Source.COULOMB, partial.source)
+        // SAMPLED source (Exynos 1580 s2mf301 fallback) persists and round-trips cleanly.
+        val sampled = cal.copy(source = DnaMath.Source.SAMPLED)
+        assertEquals(sampled, PowerCalibration.decode(PowerCalibration.encode(sampled)))
     }
 
     @Test

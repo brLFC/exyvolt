@@ -30,12 +30,16 @@ object FvmapMath {
             when (parts[0]) {
                 "S" -> status = parts.drop(1).joinToString(" ")
                 "P" -> if (parts.size >= 6) {
+                    val idx = parts[2].toIntOrNull() ?: return@forEach
+                    val rateKhz = parts[3].toIntOrNull() ?: return@forEach
+                    val origUv = parts[4].toIntOrNull() ?: return@forEach
+                    val curUv = parts[5].toIntOrNull() ?: return@forEach
                     pts += FvPoint(
                         domain = parts[1],
-                        index = parts[2].toInt(),
-                        rateKhz = parts[3].toInt(),
-                        origUv = parts[4].toInt(),
-                        curUv = parts[5].toInt()
+                        index = idx,
+                        rateKhz = rateKhz,
+                        origUv = origUv,
+                        curUv = curUv
                     )
                 }
             }
@@ -52,9 +56,15 @@ object FvmapMath {
             if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEachIndexed
             val parts = trimmed.split(Regex("\\s+"))
             require(parts.size >= 3) { "curva.txt linha ${idx0 + 1}: esperado '<indice> <MHz> <alvo_uV>'." }
-            val index = parts[0].toInt()
-            val mhz = parts[1].toInt()
-            val uv = parts[2].toInt()
+            val index = requireNotNull(parts[0].toIntOrNull()) {
+                "curva.txt linha ${idx0 + 1}: índice '${parts[0]}' inválido."
+            }
+            val mhz = requireNotNull(parts[1].toIntOrNull()) {
+                "curva.txt linha ${idx0 + 1}: clock '${parts[1]}' inválido."
+            }
+            val uv = requireNotNull(parts[2].toIntOrNull()) {
+                "curva.txt linha ${idx0 + 1}: tensão '${parts[2]}' inválida."
+            }
             require(index in 0..last) { "curva.txt linha ${idx0 + 1}: índice G3D $index fora de 0..$last." }
             require(uv % HardwareSpec.STEP_UV == 0) {
                 "curva.txt linha ${idx0 + 1}: $uv uV não é múltiplo de ${HardwareSpec.STEP_UV} uV."
@@ -74,7 +84,9 @@ object FvmapMath {
         val curvaByIdx = curva.associateBy { it.index }
         return g3dPoints.map { it.index }.sorted().map { idx ->
             val orig = byIdx.getValue(idx).origUv
-            val target = curvaByIdx.getValue(idx).targetUv
+            val target = requireNotNull(curvaByIdx[idx]) {
+                "curva.txt não contém o índice G3D $idx."
+            }.targetUv
             if (target < orig) {
                 val drop = ((orig - target) / HardwareSpec.STEP_UV).coerceAtMost(HardwareSpec.MAX_GPU_DROP_STEPS)
                 -drop

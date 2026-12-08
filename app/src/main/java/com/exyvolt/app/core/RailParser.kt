@@ -41,8 +41,9 @@ object RailParser {
         val locks = mutableMapOf<String, MutableList<String>>()
         lines.forEach { ln ->
             val m = REQ_RE.find(ln) ?: return@forEach
-            val volt = m.groupValues[5].toInt()
-            if (m.groupValues[3].toInt() == TYPE_MIN_LOCK && volt > 0) {
+            val volt = m.groupValues[5].toIntOrNull() ?: return@forEach
+            val type = m.groupValues[3].toIntOrNull() ?: return@forEach
+            if (type == TYPE_MIN_LOCK && volt > 0) {
                 locks.getOrPut(m.groupValues[1]) { mutableListOf() }
                     .add("id=${m.groupValues[4]}:${"%.2f".format(volt * STEP_MV)}mV")
             }
@@ -54,19 +55,23 @@ object RailParser {
         val m = REG_RE.find(ln) ?: return null
         val name = m.groupValues[1]
         val cold = m.groupValues[7]
+        val cur = m.groupValues[2].toIntOrNull() ?: return null
+        val max = m.groupValues[3].toIntOrNull() ?: return null
+        val min = m.groupValues[4].toIntOrNull() ?: return null
+        val coldEn = m.groupValues[6].toIntOrNull() ?: return null
         return RailReading(
             name = name,
-            curMv = m.groupValues[2].toInt() * STEP_MV,
-            maxMv = m.groupValues[3].toInt() * STEP_MV,
-            minMv = m.groupValues[4].toInt() * STEP_MV,
-            coldInfo = if (m.groupValues[6].toInt() == 1) "on(+$cold)" else "off($cold)",
+            curMv = cur * STEP_MV,
+            maxMv = max * STEP_MV,
+            minMv = min * STEP_MV,
+            coldInfo = if (coldEn == 1) "on(+$cold)" else "off($cold)",
             crossLocks = locks[name].orEmpty()
         )
     }
 
     private fun acpmRail(ln: String): RailReading? {
         val m = VOLT_RE.find(ln) ?: return null
-        val volt = m.groupValues[2].toInt()
+        val volt = m.groupValues[2].toIntOrNull() ?: return null
         val dom = m.groupValues[4]
         return RailReading(
             name = m.groupValues[1],

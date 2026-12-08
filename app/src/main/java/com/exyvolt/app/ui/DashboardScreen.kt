@@ -1,7 +1,6 @@
 package com.exyvolt.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -35,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
@@ -202,7 +199,7 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
                     ) {
                         Text(PowerMath.SHORT_LABELS[c.spec.domainName] ?: c.spec.key, fontSize = 10.sp, color = pal.inkMuted, maxLines = 1)
                         Text(c.curKhz.toIntOrNull()?.let { "${it / 1000}" } ?: "—", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = pal.inkPrimary)
-                        Text(degText(t?.thermalsC?.get(c.spec.domainName)), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkMuted)
+                        Text(degText(t?.thermalsC?.get(c.spec.thermalZone)), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkMuted)
                     }
                 }
             }

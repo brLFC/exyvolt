@@ -64,10 +64,13 @@ object KmiMath {
         val release = releaseOrVermagic?.trim()?.removePrefix("vermagic=")?.substringBefore(' ')
             ?.takeIf { it.isNotEmpty() } ?: return null
         val g = RELEASE_RE.find(release)?.groupValues ?: return null
+        val major = g[1].toIntOrNull() ?: return null
+        val minor = g[2].toIntOrNull() ?: return null
+        val sublevel = g[3].toIntOrNull() ?: return null
         return KernelKmi(
-            major = g[1].toInt(),
-            minor = g[2].toInt(),
-            sublevel = g[3].toInt(),
+            major = major,
+            minor = minor,
+            sublevel = sublevel,
             androidRelease = g[4].toIntOrNull(),
             generation = g[5].toIntOrNull(),
             pageSize = PAGE_RE.find(release)?.groupValues?.get(1)

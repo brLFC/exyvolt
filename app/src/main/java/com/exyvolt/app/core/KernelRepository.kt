@@ -171,9 +171,6 @@ class KernelRepository(
         return shell.readFile(path)?.trim()?.toDoubleOrNull()?.div(1000.0)
     }
 
-    suspend fun isTeCurveLoaded(): Boolean =
-        shell.exec("grep -q '^te_curve ' /proc/modules && echo 1 || echo 0").stdout == "1"
-
     suspend fun readTelemetry(withPower: Boolean = false): TelemetrySnapshot {
         val res = shell.exec(TickScripts.telemetry(ChipProfiles.current, withPower))
         return parseTelemetry(res.isSuccess, res.stdout)
@@ -366,8 +363,8 @@ class KernelRepository(
     suspend fun g3dMatchesBoot(points: List<FvPoint>): Boolean? {
         val g3d = points.filter { it.domain == "G3D" }
         if (g3d.isEmpty()) return null
-        val ref = runCatching { readBootVoltTables() }.getOrDefault(emptyMap())["G3D"]
-            ?: runCatching { readGpuDvfsTable() }.getOrDefault(emptyList()).map { it.khz to it.uv }.takeIf { it.isNotEmpty() }
+        val ref = runSuspendCatching { readBootVoltTables() }.getOrDefault(emptyMap())["G3D"]
+            ?: runSuspendCatching { readGpuDvfsTable() }.getOrDefault(emptyList()).map { it.khz to it.uv }.takeIf { it.isNotEmpty() }
             ?: return null
         return when (SiliconMath.checkAgainstBoot("G3D", g3d, ref).trust) {
             FvTrust.CLEAN -> true
@@ -427,7 +424,7 @@ class KernelRepository(
                 legacy.isNotEmpty() && (mod == "te_curve" || mod == "te_gguard") ->
                     KernelModuleTest(mod, KernelModuleTest.Status.SKIPPED, "${legacy.joinToString(", ")} (outra ferramenta) está carregado")
                 else -> {
-                    val ko = runCatching { resolveModulePath(mod) }.getOrElse { e ->
+                    val ko = runSuspendCatching { resolveModulePath(mod) }.getOrElse { e ->
                         return@map KernelModuleTest(mod, KernelModuleTest.Status.REJECTED, e.message ?: "sem arquivo adaptado")
                     }
                     onModule(mod)
@@ -793,15 +790,20 @@ class KernelRepository(
      * rail (see [RailParser.gpuRailMv]).
      */
     suspend fun readGpuRailMv(): Double? =
-        runCatching { readRailsDiag() }.getOrNull()?.let(RailParser::gpuRailMv)
+        runSuspendCatching { readRailsDiag() }.getOrNull()?.let(RailParser::gpuRailMv)
 
     /** Restores GPU to [snap]: same curve (or stock), guard state, and clock bounds. */
     suspend fun restoreGpuAfterTest(snap: GpuTestSnapshot) {
         shell.exec("lsmod | grep -q '^te_curve ' && rmmod te_curve || true")
         val params = snap.curveParams
+        val hasG3d = params?.get("g3d")?.isNotBlank() == true
         if (params != null) {
-            // Load guard before curve, matching applyGpuCurve.
-            shell.exec("lsmod | grep -q '^te_gguard ' || insmod ${RootShell.shellQuote(resolveModulePath("te_gguard"))}")
+            if (hasG3d || snap.guardLoaded) {
+                // Load guard before curve when restoring GPU UV (or when guard was previously armed).
+                shell.exec("lsmod | grep -q '^te_gguard ' || insmod ${RootShell.shellQuote(resolveModulePath("te_gguard"))}")
+            } else {
+                shell.exec("lsmod | grep -q '^te_gguard ' && rmmod te_gguard || true")
+            }
             val args = params.filterValues { it.isNotBlank() }.entries.joinToString(" ") { (k, v) -> "$k=$v" }
             shell.exec("insmod ${RootShell.shellQuote(resolveModulePath("te_curve"))} $args")
         } else if (!snap.guardLoaded) {
@@ -982,7 +984,7 @@ class KernelRepository(
             if (eq > 0) chip[line.substring(0, eq)] = line.substring(eq + 1).trim()
         }
 
-        val asvLines = runCatching { runReadOnlyDiagModule("te_asv", "te_asv").map { it.substringAfter("te_asv").trim() } }
+        val asvLines = runSuspendCatching { runReadOnlyDiagModule("te_asv", "te_asv").map { it.substringAfter("te_asv").trim() } }
         asvLines.exceptionOrNull()?.let { notes += "Fusíveis ASV indisponíveis: ${it.message}" }
         val rawAsv = asvLines.getOrNull().orEmpty().joinToString("\n")
         val te = SiliconMath.parseTeAsv(rawAsv)
@@ -991,24 +993,25 @@ class KernelRepository(
             notes += "${profile.name}: por enquanto o Silício usa os grupos ASV do kernel e confere a tabela com a OPP do boot. " +
                 "A decodificação dos fusíveis e as tabelas de referência do ECT ainda não foram mapeadas neste chip."
         }
-        // Without chip-specific fuse decoding there is no ASV version, so skip ECT lookup.
-        val version = if (profile.siliconDecode) te.words[3]?.let { SiliconMath.decodeHeader(it).tableVersion } else null
+        val version = if (profile.siliconDecode) {
+            te.words[3]?.let { SiliconMath.decodeHeader(it, profile.asvLayout).tableVersion }
+        } else null
 
         val ect = version?.let { v ->
-            runCatching { readEctSilicon(v, chip["bl"].orEmpty()) }
+            runSuspendCatching { readEctSilicon(v, chip["bl"].orEmpty(), profile) }
                 .onFailure { notes += "Referência do ECT indisponível: ${it.message}" }
                 .getOrNull()
         }
-        val fv = runCatching { readLiveFvmap().points }
+        val fv = runSuspendCatching { readLiveFvmap().points }
             .onFailure { notes += "Tensão de fábrica (fvmap) indisponível: ${it.message}" }
             .getOrDefault(emptyList())
-        val gpuTable = runCatching { readGpuDvfsTable() }.getOrDefault(emptyList()).associate { it.khz to it.uv }
-        val boot = runCatching { readBootVoltTables() }.getOrDefault(emptyMap())
+        val gpuTable = runSuspendCatching { readGpuDvfsTable() }.getOrDefault(emptyList()).associate { it.khz to it.uv }
+        val boot = runSuspendCatching { readBootVoltTables() }.getOrDefault(emptyMap())
 
         // Stock snapshot is bound to bootloader + SoC (ECT and fvmap can change across bootloaders).
         val stockKey = "${chip["bl"].orEmpty()}|${chip["soc_id"].orEmpty()}"
         val snapshot = loadStockSnapshot(stockKey)
-        val report = SiliconMath.buildReport(chip, te, ect, fv, gpuTable, rawAsv, notes, boot, snapshot)
+        val report = SiliconMath.buildReport(chip, te, ect, fv, gpuTable, rawAsv, notes, boot, snapshot, profile)
         if (report.cleanStock.isNotEmpty()) saveStockSnapshot(stockKey, snapshot + report.cleanStock)
         return report
     }
@@ -1038,23 +1041,23 @@ class KernelRepository(
         }
     }
 
-    /** ECT tables for the ASV version, cached per bootloader (ECT only changes with bootloader). */
-    private suspend fun readEctSilicon(version: Int, bootloader: String): SiliconMath.EctSilicon {
-        val key = "#KEY $bootloader|v$version"
+    /** ECT tables for the ASV version, cached per bootloader and SoC (ECT only changes with bootloader). */
+    private suspend fun readEctSilicon(version: Int, bootloader: String, profile: ChipProfile = ChipProfiles.current): SiliconMath.EctSilicon {
+        val key = "#KEY $bootloader|${profile.soc}|v$version"
         runCatching {
             val f = ectCacheFile
             if (f.isFile) {
                 val txt = f.readText()
                 if (txt.lineSequence().firstOrNull() == key) {
-                    val cached = SiliconMath.parseEctExtract(txt, version)
-                    if (cached.g3Rows.isNotEmpty()) return cached
+                    val cached = SiliconMath.parseEctExtract(txt, version, profile)
+                    if (cached.hasAnyData) return cached
                 }
             }
         }
-        val res = shell.exec(ectExtractScript(version))
-        val parsed = SiliconMath.parseEctExtract(res.stdout, version)
-        require(parsed.g3Rows.isNotEmpty()) {
-            if (res.stdout.contains("#ERR")) "o debugfs não montou para ler o ECT" else "tabela G3_ASVG_$version ausente no ECT"
+        val res = shell.exec(ectExtractScript(version, profile))
+        val parsed = SiliconMath.parseEctExtract(res.stdout, version, profile)
+        require(parsed.hasAnyData) {
+            if (res.stdout.contains("#ERR")) "o debugfs não montou para ler o ECT" else "tabelas ASV v$version ausentes no ECT"
         }
         runCatching { ectCacheFile.writeText(key + "\n" + res.stdout + "\n") }
         return parsed
@@ -1062,10 +1065,12 @@ class KernelRepository(
 
     /**
      * Mounts debugfs only if needed (and unmounts only if mounted here) to extract ASV group count,
-     * G3_ASVG_<version>, and M<domain> frequency ceiling tables from ECT.
+     * G3_ASVG_<version> (2600), V<domain> voltage references (2400/1580), and M<domain> frequency ceilings.
      */
-    private fun ectExtractScript(version: Int): String {
-        val want = (listOf("G3_ASVG_$version") + SiliconMath.MINMAX_TABLES).joinToString(" ", prefix = " ", postfix = " ")
+    private fun ectExtractScript(version: Int, profile: ChipProfile = ChipProfiles.current): String {
+        val want = (listOf("G3_ASVG_$version") + SiliconMath.minMaxTables(profile) + SiliconMath.voltRefTables(profile))
+            .distinct()
+            .joinToString(" ", prefix = " ", postfix = " ")
         return """
             D=/sys/kernel/debug; F=§D/ect/all_dump; M=0
             if [ ! -r §F ]; then mount -t debugfs debugfs §D 2>/dev/null && M=1; fi
@@ -1225,11 +1230,6 @@ class KernelRepository(
     suspend fun readRailsDiag(): List<RailReading> =
         RailParser.parse(runReadOnlyDiagModule("te_rail", "te_rail"))
 
-    suspend fun readAsvDiag(): String =
-        runReadOnlyDiagModule("te_asv", "te_asv")
-            .joinToString("\n") { it.substringAfter("te_asv").trim() }
-            .ifBlank { "Nenhum registro ASV retornado." }
-
     /** Detailed battery info (Diagnostics > Energy): driver attributes + CISD history in one su call. */
     suspend fun readBatteryDetails(): BatteryDetails {
         val out = shell.exec(TickScripts.battery())
@@ -1322,7 +1322,7 @@ class KernelRepository(
                 echo "$(date) pulado: kernel mudou (${'$'}K -> $(uname -r)); reinstale o modulo pelo ExyVolt" >> ${'$'}LOG; exit 0
               fi
               n=$(cat ${'$'}F 2>/dev/null || echo 0)
-              if [ "${'$'}n" -ge 1 ]; then
+              if [ -n "${'$'}n" ] && [ "${'$'}n" -ge 1 ] 2>/dev/null; then
                 echo "$(date) pulado: aplicacao anterior nao ficou 10 min estavel" >> ${'$'}LOG; exit 0
               fi
               echo 1 > ${'$'}F; sync
@@ -1396,15 +1396,16 @@ object BootScript {
         #!/system/bin/sh
         D=§{D:-$mod}; DF=${profile.gpuDevfreqDir}
         for m in te_gocl te_gocl4 te_g3dov te_cloff te_shift te_curve te_gguard; do lsmod | grep -q "^§m " && rmmod §m; done
-        insmod §D/te_curve.ko; T=§(grep 'P G3D' /sys/module/te_curve/parameters/table); rmmod te_curve
+        insmod §D/te_curve.ko || exit 1
+        T=§(grep 'P G3D' /sys/module/te_curve/parameters/table); rmmod te_curve
         SPEC=""; i=0
         while [ §i -le ${profile.gpuLevels - 1} ]; do
-          ORIG=§(echo "§T" | awk -v i=§i '§3==i {print §5}'); ALVO=§(awk -v i=§i '§1==i {print §3}' §D/curva.txt)
+          ORIG=§(echo "§T" | awk -v i=§i '§3==i {print §5}'); ALVO=§(awk -v i=§i '!/^#/ && §1==i {print §3}' §D/curva.txt)
           ST=0; [ -n "§ORIG" ] && [ -n "§ALVO" ] && [ §ALVO -lt §ORIG ] && ST=§(( (ORIG - ALVO) / ${HardwareSpec.STEP_UV} ))
           [ §ST -gt ${HardwareSpec.MAX_GPU_DROP_STEPS} ] && ST=${HardwareSpec.MAX_GPU_DROP_STEPS}
-          SPEC="§SPEC§{SPEC:+,}-§ST"; i=§((i+1))
+          [ §ST -gt 0 ] && S="-§ST" || S=0
+          SPEC="§SPEC§{SPEC:+,}§S"; i=§((i+1))
         done
-        SPEC=§(echo §SPEC | sed 's/-0\b/0/g; s/^-0,/0,/')
         insmod §D/te_gguard.ko || exit 1
         insmod §D/te_curve.ko g3d=§SPEC || { rmmod te_gguard; exit 1; }
         echo 0 > §DF/min_freq; echo 0 > §DF/max_freq; echo ${profile.gpuMaxKhz} > §DF/max_freq; echo ${profile.gpuMaxKhz} > §DF/min_freq; sleep 1; echo 0 > §DF/min_freq; echo 0 > §DF/max_freq

@@ -29,7 +29,12 @@ data class PowerCounters(
     /** Current clock (kHz) per domain, used when the interval had no recorded activity. */
     val curKhz: Map<String, Int>,
     /** te_curve table (cur column = live voltage); null when te_curve is unloaded. */
-    val curve: List<FvPoint>?
+    val curve: List<FvPoint>?,
+    /**
+     * Instantaneous active GPU utilization (0..100%) excluding IFPO, sampled only on chips using
+     * [GpuTimeSource.DEVFREQ_TIME_IN_STATE] (Exynos 2400). Null on chips with `gpu_clock_stats`.
+     */
+    val gpuBusyPct: Int? = null
 )
 
 @Immutable
@@ -196,7 +201,15 @@ object PowerMath {
     private fun gpuBlock(c: PowerCoeffs, prev: PowerCounters, cur: PowerCounters, dtUs: Long, boot: Map<String, List<Pair<Int, Int>>>): BlockPower? {
         val d = deltaWeights(prev.gpuTimeUs, cur.gpuTimeUs)
         val on = d.values.sum().toDouble()
-        val active = (on / dtUs).coerceIn(0.0, 1.0)
+        val residency = (on / dtUs).coerceIn(0.0, 1.0)
+        // On chips without gpu_clock_stats (Exynos 2400), devfreq time_in_state counts IFPO idle
+        // time as active at the current clock; scale residency by active GPU utilization (0..100%).
+        // When suspended (residency == 0), active remains 0 even if the last utilization reading is stale.
+        val util = cur.gpuBusyPct?.let { curPct ->
+            val prevPct = prev.gpuBusyPct ?: curPct
+            ((prevPct.coerceIn(0, 100) + curPct.coerceIn(0, 100)) / 200.0)
+        }
+        val active = if (util != null) (residency * util).coerceIn(0.0, 1.0) else residency
         val weights = if (on > 0) {
             d.mapValues { it.value / on }
         } else {
@@ -286,6 +299,7 @@ object PowerMath {
         val ps = mutableListOf<String>()
         val tis = mutableMapOf<String, MutableMap<Int, Long>>()
         val gpu = mutableMapOf<Int, Long>()
+        var gpuBusyPct: Int? = null
         val cur = curKhz.toMutableMap()
         val curve = StringBuilder()
         raw.lineSequence().forEach { line ->
@@ -314,6 +328,8 @@ object PowerMath {
                     val ms = p[2].toLongOrNull()
                     if (khz != null && ms != null) gpu[khz] = ms * 1000L
                 }
+                // Active GPU utilization % excluding IFPO (Exynos 2400 gpu_busy / current_utilization).
+                "GU" -> p.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..100 }?.let { gpuBusyPct = it }
                 "CF" -> if (p.size >= 3) {
                     val dom = policyDomain[p[1]]
                     val khz = p[2].toIntOrNull()
@@ -325,7 +341,7 @@ object PowerMath {
         }
         val w = wall ?: return null
         val curvePts = curve.takeIf { it.isNotEmpty() }?.let { FvmapMath.parseTeCurveTable(it.toString()).points }?.takeIf { it.isNotEmpty() }
-        return PowerCounters(w, parseProcStat(ps), tis, gpu, cur, curvePts)
+        return PowerCounters(w, parseProcStat(ps), tis, gpu, cur, curvePts, gpuBusyPct)
     }
 
     /** "0-2", "0 1 2", or "9" -> [0, 1, 2]. */
@@ -334,9 +350,10 @@ object PowerMath {
         val out = mutableListOf<Int>()
         t.split(Regex("[,\\s]+")).filter { it.isNotEmpty() }.forEach { part ->
             val range = part.split("-")
+            if (range.size > 2) return null
             val a = range[0].toIntOrNull() ?: return null
-            val b = range.getOrNull(1)?.toIntOrNull() ?: a
-            if (b < a || b - a > 64) return null
+            val b = if (range.size == 2) range[1].toIntOrNull() ?: return null else a
+            if (a < 0 || b < a || b - a > 64) return null
             out += (a..b)
         }
         return out.distinct().takeIf { it.isNotEmpty() }

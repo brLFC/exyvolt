@@ -14,8 +14,8 @@ ExyVolt bundles GKI kernel modules scoped to specific Exynos SoCs and Android GK
 | SoC | Codename | GKI KMI | GPU | Auto-Sweep | PMIC Rails (`te_rail`) | Silicon Quality |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Exynos 2600** | `s5e9965` | `android16-6.12` (KMI 6, 4k) | Xclipse 960 | Pointwise CLDVFS + 3D | ESCA regulator table | Full ASV-G3 + fuse/OPP check |
-| **Exynos 2400** | `s5e9945` | `android14-6.1` (KMI 11) | Xclipse 940 | Per-clock SegmentSweep + 3D | ACPM requested voltage + minlock | ASV groups + boot OPP check |
-| **Exynos 1580** | `s5e8855` | `android15-6.6` (KMI 8, 4k) | Xclipse 540 | Per-clock SegmentSweep + 3D | ESCA regulator table | ASV groups + boot OPP check |
+| **Exynos 2400** | `s5e9945` | `android14-6.1` (KMI 11) | Xclipse 940 | Per-clock SegmentSweep + 3D | ACPM requested voltage + minlock | Full ASV + ECT `V*`/OPP check |
+| **Exynos 1580** | `s5e8855` | `android15-6.6` (KMI 8, 4k) | Xclipse 540 | Per-clock SegmentSweep + 3D | ESCA regulator table | Full ASV (`+modify`) + ECT/OPP check |
 
 ## Features
 
@@ -24,16 +24,16 @@ ExyVolt bundles GKI kernel modules scoped to specific Exynos SoCs and Android GK
   - No hardcoded preset curves: every curve is measured on the target device and fingerprinted to its stock `fvmap` table.
   - `GuardTimeline` attributes delayed `sgpu` job-timeout hangs to the responsible step; `SweepCrash` detects reboots or process kills mid-sweep, collects reboot diagnostics (`reset_reason`, `boot_reset`, `last_kmsg`), and records per-clock caps for subsequent runs.
   - Every live voltage change requires **15-second confirmation** (auto-reverts on timeout) and automatically arms `te_gguard`, a kprobe guard that restores stock GPU voltages *before* `amdgpu_device_gpu_recover` executes.
-  - Optional KernelSU / Magisk boot module with **10-minute anti-bootloop protection** (3 failed boots auto-disable the module; manual CPU UV is never applied at boot).
+  - Optional KernelSU / Magisk boot module with **10-minute anti-bootloop protection** (a failed boot within the stabilization window blocks future boots until reset; manual CPU UV is never applied at boot).
 - **Silicon DNA**:
   - Measures real-world power savings of the Sweep-measured curve using 6 A-B-B-A interleaved blocks and a 95% Student-t confidence interval.
   - Uses the MAX77775 fuel-gauge 32-bit coulomb counter (`QH:QL` registers) when available, falling back to sampled driver current.
 - **X-Ray (Power & Silicon Diagnostics)**:
-  - Per-block dynamic power breakdown using Exynos Profiler coefficients, optional CPU cluster calibration against the battery coulomb counter, and battery-reconciled SoC attribution (`SocAttribution`) under heavy CPU/GPU load.
+  - Per-block dynamic power breakdown using Exynos Profiler coefficients, optional CPU cluster calibration against the battery (hardware coulomb counter on MAX77775 or live ADC current + voltage fallback on `s2mf301`), IFPO-compensated GPU utilization on Exynos 2400, and battery-reconciled SoC attribution (`SocAttribution`) under heavy CPU/GPU load.
   - Live PMIC voltage rail inspection (`te_rail`) showing active voltage, bounds, cold compensation, and cross-domain minlocks.
   - Detailed battery telemetry and Samsung CISD lifetime health history.
   - Instant **SIOP** toggle (`ssrm.disable`) with automatic SDHMS restart and pending-state verification (`SiopSync`), plus **Battery Bypass** (Slate Mode).
-  - Read-only **Silicon Quality** (`te_asv`): ASV groups, ASV-G3 fuse decoding (Exynos 2600), and cross-checks against ECT and boot OPP tables.
+  - Read-only **Silicon Quality** (`te_asv`): kernel ASV groups, OTP fuse decoding across Exynos 2600 (`asv_s5e9965`), Exynos 2400 (`asv_s5e9945`), and Exynos 1580 (`asv_s5e8855`), and cross-checks against ECT (`G3_ASVG`, `V*`, `M*`) and boot OPP tables.
 - **System (Clocks & Governors)**:
   - Per-domain CPU and GPU min/max clock range sliders with per-boot user request persistence (`ClockRequests`) and thermal/system ceiling attribution.
   - CPU governor selector and `sgpu` sub-governor control (`conservative`, `interactive`, `profiler`, `static`), keeping the GPU safely inside `sgpu_governor` (generic devfreq governors trigger kernel panics on Samsung `sgpu`).

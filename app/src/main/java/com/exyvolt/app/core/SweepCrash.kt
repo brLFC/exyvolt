@@ -263,7 +263,7 @@ object SweepCrash {
     /** Single row of `/proc/boot_reset` (bootloader reset table, newest first). */
     data class BootResetEntry(val idx: Int?, val epochS: Long?, val rr: String?, val line: String) {
         /** "WP" -> "WPON", matching `/proc/reset_reason`. */
-        val code: String? get() = rr?.firstOrNull()?.let { "${it}PON" }
+        val code: String? get() = rr?.firstOrNull()?.let { "${it.uppercaseChar()}PON" }
     }
 
     private val RTC_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyMMdd HH:mm:ss", Locale.US)
@@ -431,7 +431,11 @@ object SweepCrash {
                 val kv = keyValues(text.substring(0, i).lineSequence())
                 val summary = kv["summary"]?.takeIf { it.isNotEmpty() } ?: return null
                 return Interruption(
-                    kv["rebooted"] == "1", summary, kv["reason"], kv["cap"], text.substring(i + SEPARATOR.length + 2),
+                    kv["rebooted"] == "1",
+                    summary,
+                    kv["reason"]?.takeIf { it.isNotEmpty() },
+                    kv["cap"]?.takeIf { it.isNotEmpty() },
+                    text.substring(i + SEPARATOR.length + 2),
                     kv["t"]?.toLongOrNull()?.takeIf { it > 0 }
                 )
             }

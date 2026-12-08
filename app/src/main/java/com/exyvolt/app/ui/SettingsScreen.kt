@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -283,7 +282,7 @@ internal fun SettingsOverlayScreen(state: KernelUiState, vm: KernelViewModel) {
                 Spacer(Modifier.height(6.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Apagar a curva medida", fontSize = 13.sp, color = pal.inkPrimary, modifier = Modifier.weight(1f))
-                    GlassMiniButton("Apagar", pal.danger, enabled = hw && state.curvaSource?.origin != CurvaOrigin.MISSING) { confirmDeleteCurva = true }
+                    GlassMiniButton("Apagar", pal.danger, enabled = hw && state.curvaSource != null && state.curvaSource.origin != CurvaOrigin.MISSING) { confirmDeleteCurva = true }
                 }
             }
         }

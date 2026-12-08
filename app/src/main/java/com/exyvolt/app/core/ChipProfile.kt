@@ -16,6 +16,17 @@ enum class GpuTimeSource {
 }
 
 /**
+ * Per-SoC `struct asv_tbl_info` bitfield layout in `cal-if/<soc>/asv_<soc>.h`.
+ * [NONE] keeps Silicon Quality read-only using `cal_asv_get_grp()` and boot OPP verification.
+ */
+enum class AsvLayout {
+    EXYNOS_2600,
+    EXYNOS_2400,
+    EXYNOS_1580,
+    NONE
+}
+
+/**
  * Per-Exynos differences: sysfs paths, clusters, fvmap levels, and supported features.
  * Domain indices, levels, and offsets are verified by te_curve on each device; clocks and policies
  * come from each chip's support log.
@@ -42,10 +53,10 @@ data class ChipProfile(
      */
     val autoSweepPointwise: Boolean,
     /**
-     * Whether ASV fuses (struct asv_tbl_info) and ECT G3_ASVG tables are decoded. When false, Silicon
-     * displays kernel ASV groups (cal_asv_get_grp) and fvmap-vs-boot-OPP verification only.
+     * Bitfield layout for decoding `te_asv` OTP words (`struct asv_tbl_info`) and ECT reference
+     * tables (`G3_ASVG_<v>` on 2600, `V<domain>` + `M<domain>` on 2400/1580).
      */
-    val siliconDecode: Boolean,
+    val asvLayout: AsvLayout,
     /** Reference G3D table (MHz -> uV), used for the chart only before the first fvmap read. */
     val referenceG3d: List<Pair<Int, Int>>,
     /**
@@ -56,6 +67,7 @@ data class ChipProfile(
     val batteryCurrentMa: Boolean = false
 ) {
     val label: String get() = "$name ($soc)"
+    val siliconDecode: Boolean get() = asvLayout != AsvLayout.NONE
     val gpuMinKhz: Int get() = gpuFreqsKhz.first()
     val gpuMaxKhz: Int get() = gpuFreqsKhz.last()
 
@@ -74,19 +86,18 @@ data class ChipProfile(
     /** Block display order: highest-power blocks first. */
     val displayOrder: List<String> get() = listOf("G3D") + clusters.reversed().map { it.domainName }
 
-    fun clusterByDomain(domain: String): CpuClusterSpec? = clusters.firstOrNull { it.domainName == domain }
-
     /**
      * Shell snippet printing GPU time per clock: "GS <kHz> <us>" (gpu_clock_stats) or
-     * "GM <kHz> <ms>" (sgpu time_in_state, skipping the "FREQ TIME(ms)" header). Only two-field lines
-     * with a numeric first column are emitted; ms conversion happens in Kotlin.
+     * "GM <kHz> <ms>" (sgpu time_in_state, skipping the "FREQ TIME(ms)" header) plus "GU <pct>"
+     * active GPU utilization (excluding IFPO) from `/sys/kernel/gpu/gpu_busy` with fallback to
+     * `<devfreq>/interface/current_utilization`. Uses shell builtins only.
      */
-    fun gpuTimeScript(): String {
-        val (tag, path) = when (gpuTime) {
-            GpuTimeSource.CLOCK_STATS -> "GS" to "/sys/kernel/gpu/gpu_clock_stats"
-            GpuTimeSource.DEVFREQ_TIME_IN_STATE -> "GM" to "$gpuDevfreqDir/interface/time_in_state"
-        }
-        return "while read -r f t x; do case \$f in ''|*[!0-9]*) ;; *) [ -n \"\$t\" ] && [ -z \"\$x\" ] && echo \"$tag \$f \$t\";; esac; done 2>/dev/null < $path"
+    fun gpuTimeScript(): String = when (gpuTime) {
+        GpuTimeSource.CLOCK_STATS ->
+            "while read -r f t x; do case \$f in ''|*[!0-9]*) ;; *) [ -n \"\$t\" ] && [ -z \"\$x\" ] && echo \"GS \$f \$t\";; esac; done 2>/dev/null < /sys/kernel/gpu/gpu_clock_stats"
+        GpuTimeSource.DEVFREQ_TIME_IN_STATE ->
+            "while read -r f t x; do case \$f in ''|*[!0-9]*) ;; *) [ -n \"\$t\" ] && [ -z \"\$x\" ] && echo \"GM \$f \$t\";; esac; done 2>/dev/null < $gpuDevfreqDir/interface/time_in_state\n" +
+                "u=; read -r u 2>/dev/null < /sys/kernel/gpu/gpu_busy; [ -z \"\$u\" ] && read -r u 2>/dev/null < $gpuDevfreqDir/interface/current_utilization; case \$u in ''|*[!0-9]*) ;; *) echo \"GU \$u\";; esac"
     }
 
     /**
@@ -133,7 +144,7 @@ object ChipProfiles {
         gpuTime = GpuTimeSource.CLOCK_STATS,
         autoSweep = true,
         autoSweepPointwise = true,
-        siliconDecode = true,
+        asvLayout = AsvLayout.EXYNOS_2600,
         referenceG3d = listOf(
             226 to 487_500, 298 to 518_750, 356 to 525_000, 408 to 531_250, 461 to 556_250,
             509 to 562_500, 557 to 581_250, 605 to 606_250, 653 to 612_500, 730 to 643_750,
@@ -165,7 +176,7 @@ object ChipProfiles {
         gpuTime = GpuTimeSource.DEVFREQ_TIME_IN_STATE,
         autoSweep = true,
         autoSweepPointwise = false,
-        siliconDecode = false,
+        asvLayout = AsvLayout.EXYNOS_2400,
         referenceG3d = listOf(
             252 to 493_750, 350 to 518_750, 456 to 537_500, 545 to 556_250, 648 to 581_250,
             710 to 593_750, 806 to 612_500, 883 to 631_250, 937 to 650_000, 1095 to 712_500
@@ -199,7 +210,7 @@ object ChipProfiles {
         // Per-clock Auto-Sweep, like Exynos 2400: 1100, 1200, and 1250 MHz fall between two fvmap levels.
         autoSweep = true,
         autoSweepPointwise = false,
-        siliconDecode = false,
+        asvLayout = AsvLayout.EXYNOS_1580,
         // Boot OPP (debugfs) at clocks that also appear directly in fvmap.
         referenceG3d = listOf(
             450 to 525_000, 544 to 543_750, 648 to 562_500, 750 to 581_250, 864 to 618_750,

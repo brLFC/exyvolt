@@ -42,7 +42,12 @@ data class CalFactor(
 )
 
 @Immutable
-data class PowerCal(val factors: List<CalFactor>, val stampMs: Long, val kernel: String) {
+data class PowerCal(
+    val factors: List<CalFactor>,
+    val stampMs: Long,
+    val kernel: String,
+    val source: DnaMath.Source = DnaMath.Source.COULOMB
+) {
     val map: Map<String, Double> get() = factors.associate { it.domain to it.factor }
 }
 
@@ -143,7 +148,7 @@ object PowerCalibration {
 
     fun encode(cal: PowerCal): String = "1|${cal.stampMs}|${cal.kernel}|" + cal.factors.joinToString(";") { f ->
         listOf(f.domain, f.factor, f.ci95, f.blocks, f.deltaBatteryMw, f.deltaModelMw).joinToString(",")
-    }
+    } + "|${cal.source.name}"
 
     /**
      * Saved calibrations from earlier builds may contain a G3D factor measured with a light 3D scene
@@ -152,8 +157,10 @@ object PowerCalibration {
      */
     fun decode(text: String?): PowerCal? {
         val p = text?.split('|') ?: return null
-        if (p.size != 4 || p[0] != "1") return null
+        if ((p.size != 4 && p.size != 5) || p[0] != "1") return null
         val stamp = p[1].toLongOrNull() ?: return null
+        val source = p.getOrNull(4)?.let { name -> DnaMath.Source.entries.firstOrNull { it.name == name } }
+            ?: DnaMath.Source.COULOMB
         val factors = p[3].split(';').mapNotNull { item ->
             val v = item.split(',')
             if (v.size != 6 || v[0] == "G3D") return@mapNotNull null
@@ -161,6 +168,6 @@ object PowerCalibration {
             CalFactor(v[0], k, v[2].toDoubleOrNull() ?: Double.NaN, v[3].toIntOrNull() ?: 0,
                 v[4].toDoubleOrNull() ?: Double.NaN, v[5].toDoubleOrNull() ?: Double.NaN).takeIf(::plausible)
         }
-        return if (factors.isEmpty()) null else PowerCal(factors, stamp, p[2])
+        return if (factors.isEmpty()) null else PowerCal(factors, stamp, p[2], source)
     }
 }

@@ -341,4 +341,32 @@ class SiliconMathTest {
     fun compactSummaryForDuelCard() {
         assertEquals("ASV v7 · CL3 G6 · G3D G6 · MIF G7", SiliconMath.compactSummary(teAsvRaw))
     }
+
+    @Test
+    fun shortDomainsPreservesExynos2400MidClustersAndDeduplicates() {
+        assertEquals("CL0, CL2, CL1L, CL1H", SiliconMath.shortDomains(listOf("CPUCL0", "CPUCL1L", "CPUCL1H", "CPUCL2")))
+        assertEquals("CL1L, CL1H", SiliconMath.shortDomains(listOf("CPUCL1L", "CPUCL1H")))
+        assertEquals("CL0–CL3, G3D", SiliconMath.shortDomains(listOf("CPUCL3", "CPUCL0", "CPUCL1", "CPUCL2", "CPUCL2", "G3D")))
+    }
+
+    @Test
+    fun marketingNameCoversAllSupportedExynosChips() {
+        assertEquals("Exynos 2600", SiliconMath.marketingName("S5E9965"))
+        assertEquals("Exynos 2400", SiliconMath.marketingName("s5e9945"))
+        assertEquals("Exynos 1580", SiliconMath.marketingName("S5E8855"))
+        assertEquals("Exynos 2200", SiliconMath.marketingName("s5e9925"))
+    }
+
+    @Test
+    fun parseTeAsvSkipsMalformedNumericLines() {
+        val raw = """
+            te_asv G G3D 8
+            te_asv G BAD 999999999999999
+            te_asv A 0x00 ret=0 val=0x12345678
+            te_asv A 0xffffffffffff ret=0 val=0x1234
+        """.trimIndent()
+        val parsed = SiliconMath.parseTeAsv(raw)
+        assertEquals(mapOf("G3D" to 8), parsed.groups)
+        assertEquals(mapOf(0 to 0x12345678L), parsed.words)
+    }
 }

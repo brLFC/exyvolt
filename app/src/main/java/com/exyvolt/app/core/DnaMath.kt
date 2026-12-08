@@ -25,7 +25,9 @@ object DnaMath {
         /** Raw driver current_now (uA, or mA depending on driver: see [BatteryMath.currentMa]; negative = discharging). */
         val currentRaw: Int?,
         /** GPU clock at sample time (kHz). */
-        val gpuKhz: Int?
+        val gpuKhz: Int?,
+        /** Driver battery voltage_now (uV) sampled when fuel gauge VCELL (0x09) is absent. */
+        val vbatUv: Int? = null
     )
 
     /** Output of one sampler segment: start/end temperatures and samples. */
@@ -55,6 +57,7 @@ object DnaMath {
         var qh: Int? = null
         var ql: Int? = null
         var vcell: Int? = null
+        var vbat: Int? = null
         var cur: Int? = null
         var gpu: Int? = null
         for (tok in parts.drop(3)) {
@@ -67,12 +70,13 @@ object DnaMath {
                 "0x4d" -> qh = hex16(value)
                 "0x4e" -> ql = hex16(value)
                 "c" -> cur = value.toIntOrNull()
+                "v" -> vbat = value.toIntOrNull()?.takeIf { it > 1_000_000 }
                 "f" -> gpu = value.toIntOrNull()
             }
         }
         val counter = if (qh != null && ql != null) (qh.toLong() shl 16) or ql.toLong() else null
         // Register is sampled mid-read of fg_data; midpoint is the best timestamp estimate.
-        return Sample((t0 + t1) / 2, counter, vcell, cur, gpu)
+        return Sample((t0 + t1) / 2, counter, vcell, cur, gpu, vbat)
     }
 
     private fun hex16(s: String): Int? =
@@ -144,9 +148,9 @@ object DnaMath {
 
     data class SegmentPower(val currentMa: Double, val voltageV: Double, val powerMw: Double, val source: Source)
 
-    /** Mean segment voltage (V) from fuel gauge VCELL; null if absent (caller falls back to voltage_now). */
+    /** Mean segment voltage (V) from fuel gauge VCELL or per-sample voltage_now; null if absent. */
     fun meanVcellV(samples: List<Sample>): Double? =
-        samples.mapNotNull { it.vcellUv }.takeIf { it.isNotEmpty() }?.average()?.div(1_000_000.0)
+        samples.mapNotNull { it.vcellUv ?: it.vbatUv }.takeIf { it.isNotEmpty() }?.average()?.div(1_000_000.0)
 
     /**
      * Mean driver current (mA, positive while discharging). Any single sample exceeding
@@ -176,7 +180,22 @@ object DnaMath {
                 return SegmentPower(ma, v, ma * v, Source.COULOMB)
             }
         }
-        val ma = meanDriverCurrentMa(samples, rawInMa) ?: return null
+        val raw = samples.mapNotNull { it.currentRaw }.takeIf { it.isNotEmpty() } ?: return null
+        val inMa = rawInMa && raw.all { abs(it.toLong()) < BatteryMath.UA_PROOF }
+        // Pair each current reading with its concurrent battery voltage when available so load-induced
+        // voltage sag is captured accurately on fuel gauges without a hardware coulomb counter.
+        val paired = samples.mapNotNull { s ->
+            val c = s.currentRaw ?: return@mapNotNull null
+            val vUv = s.vcellUv ?: s.vbatUv ?: return@mapNotNull null
+            val iMa = -(if (inMa) c.toDouble() else c / 1000.0)
+            iMa to (vUv / 1_000_000.0)
+        }
+        if (paired.size == raw.size) {
+            val meanP = paired.map { (iMa, vV) -> iMa * vV }.average()
+            val meanV = paired.map { it.second }.average()
+            return SegmentPower(if (meanV > 0.0) meanP / meanV else 0.0, meanV, meanP, Source.SAMPLED)
+        }
+        val ma = -(if (inMa) raw.average() else raw.average() / 1000.0)
         return SegmentPower(ma, v, ma * v, Source.SAMPLED)
     }
 

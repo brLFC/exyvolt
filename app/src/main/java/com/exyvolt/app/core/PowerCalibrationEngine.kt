@@ -47,11 +47,15 @@ class PowerCalibrationEngine(
         fun progress(phase: String, p: Float) = onState(PowerCalState(running = true, phase = phase, progress = p.coerceIn(0f, 1f)))
 
         progress("Conferindo bateria...", 0.01f)
-        batteryProblem()?.let { error(it) }
-        val fg = probeFuelGauge() ?: error("O fuel gauge não expõe o contador de carga: a calibração precisa dele.")
+        FuelGaugeProbe.batteryProblem(shell, "a calibração")?.let { error(it) }
+        val fg = FuelGaugeProbe.probe(shell)
+        val fallbackVoltageV = if (fg == null) {
+            shell.readFile("${HardwareSpec.BAT_DIR}/voltage_now")?.trim()?.toLongOrNull()?.div(1_000_000.0)
+        } else null
         val coeffs = repo.readPowerCoeffs().ifEmpty { error("Coeficientes do modelo não encontrados no device tree.") }
         val boot = repo.readBootVoltTables()
-        val sampler = loadSamplerScript(fg.path, repo.resolveG3dTempPath())
+        val sampler = FuelGaugeProbe.loadSamplerScript(context, fg?.path, repo.resolveG3dTempPath())
+        val segUs = if (fg != null) SEGMENT_US else SEGMENT_US_SAMPLED
         val conditions = planConditions(coeffs.map { it.domain }.toSet() - "G3D")
         require(conditions.isNotEmpty()) { "Nenhum cluster com clock travável." }
 
@@ -75,12 +79,12 @@ class PowerCalibrationEngine(
                         if (loaded) pids = startCpuLoad(cond.cpus)
                         try {
                             delay(SETTLE_MS)
-                            raws += segment(sampler, cond, i / 4 + 1, loaded)
+                            raws += segment(sampler, segUs, cond, i / 4 + 1, loaded)
                         } finally {
                             withContext(NonCancellable) { stopCpuLoad(pids) }
                             pids = emptyList()
                         }
-                        if (i % 4 == 3) batteryProblem()?.let { error(it) }
+                        if (i % 4 == 3) FuelGaugeProbe.batteryProblem(shell, "a calibração")?.let { error(it) }
                     }
                 } finally {
                     withContext(NonCancellable) { if (unlock(limits)) locked -= limits }
@@ -96,7 +100,7 @@ class PowerCalibrationEngine(
         }
 
         progress("Calculando...", 0.99f)
-        val cal = compute(raws, coeffs, boot, fg.fgResistor, kernel)
+        val cal = compute(raws, coeffs, boot, fg, fallbackVoltageV, kernel)
         onState(PowerCalState(running = false, phase = "Concluída", progress = 1f))
         cal
     }
@@ -105,28 +109,41 @@ class PowerCalibrationEngine(
         raws: List<Raw>,
         coeffs: List<PowerCoeffs>,
         boot: Map<String, List<Pair<Int, Int>>>,
-        fgResistor: Int?,
+        fg: FuelGaugeProbe.Info?,
+        fallbackVoltageV: Double?,
         kernel: String
     ): PowerCal {
-        // Counter scale: pick the candidate matching driver current across the most segments.
-        val lsb = raws.mapNotNull { r ->
-            val rate = DnaMath.counterRatePerSecond(r.samples) ?: return@mapNotNull null
-            val ref = DnaMath.meanDriverCurrentMa(r.samples) ?: return@mapNotNull null
-            DnaMath.pickLsbMah(rate, ref, fgResistor)
-        }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
-            ?: error("A escala do contador de carga não bateu com a corrente da bateria.")
+        // Prefer hardware coulomb counter when present (2600/2400 MAX77775); fall back to sampled
+        // live ADC current + voltage (1580 s2mf301) so every supported chip can calibrate.
+        val lsb = if (fg != null) {
+            raws.mapNotNull { r ->
+                val rate = DnaMath.counterRatePerSecond(r.samples) ?: return@mapNotNull null
+                val ref = DnaMath.meanDriverCurrentMa(r.samples) ?: return@mapNotNull null
+                DnaMath.pickLsbMah(rate, ref, fg.fgResistor)
+            }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+                ?: error("A escala do contador de carga não bateu com a corrente da bateria.")
+        } else null
+        val wantSource = if (lsb != null) DnaMath.Source.COULOMB else DnaMath.Source.SAMPLED
         val conditions = raws.groupBy { it.cond }.map { (cond, rs) ->
             cond.domain to rs.mapNotNull { r ->
+                if (wantSource == DnaMath.Source.SAMPLED && r.samples.count { it.currentRaw != null } < MIN_SAMPLED_READINGS) {
+                    return@mapNotNull null
+                }
                 val c0 = PowerMath.parseCounters(r.before) ?: return@mapNotNull null
                 val c1 = PowerMath.parseCounters(r.after) ?: return@mapNotNull null
                 val pb = PowerMath.breakdown(c0, c1, coeffs, boot, null) ?: return@mapNotNull null
-                val bat = DnaMath.segmentPower(r.samples, lsb, null)?.takeIf { it.source == DnaMath.Source.COULOMB } ?: return@mapNotNull null
+                val bat = DnaMath.segmentPower(r.samples, lsb, fallbackVoltageV)?.takeIf { it.source == wantSource } ?: return@mapNotNull null
                 CalSegment(r.block, r.loaded, bat.powerMw, pb.blocks.associate { it.domain to it.dynMw })
             }
         }
         val factors = PowerCalibration.solve(conditions)
         require(factors.isNotEmpty()) { "A medida não fechou (bateria instável ou o aparelho em uso). Tente de novo com o aparelho parado." }
-        return PowerCal(factors.sortedBy { PowerMath.DISPLAY_ORDER.indexOf(it.domain) }, System.currentTimeMillis(), kernel)
+        return PowerCal(
+            factors.sortedBy { PowerMath.DISPLAY_ORDER.indexOf(it.domain).let { i -> if (i < 0) 99 else i } },
+            System.currentTimeMillis(),
+            kernel,
+            wantSource
+        )
     }
 
     /** One clock per cluster: closest to target without exceeding the current effective cap. */
@@ -227,11 +244,11 @@ class PowerCalibrationEngine(
             ${if (gpu) "echo ${l.hwMin} > ${l.minFile}" else ":"}
             ${if (requested) "echo ${l.maxKhz} > ${l.maxFile}; echo ${l.minKhz} > ${l.minFile}" else ":"}
             settle ${l.maxFile}; settle ${l.minFile}
-            read -r v < ${l.maxFile}; [ "${'$'}v" -gt ${l.maxKhz} ] && echo ${l.maxKhz} > ${l.maxFile}
-            read -r v < ${l.minFile}; [ "${'$'}v" -lt ${l.minKhz} ] && echo ${l.minKhz} > ${l.minFile}
+            read -r v < ${l.maxFile}; [ -n "${'$'}v" ] && [ "${'$'}v" -gt ${l.maxKhz} ] && echo ${l.maxKhz} > ${l.maxFile}
+            read -r v < ${l.minFile}; [ -n "${'$'}v" ] && [ "${'$'}v" -lt ${l.minKhz} ] && echo ${l.minKhz} > ${l.minFile}
             sleep 0.2
-            read -r v < ${l.maxFile}; [ "${'$'}v" -gt ${l.maxKhz} ] && echo ${l.maxKhz} > ${l.maxFile}
-            read -r v < ${l.minFile}; [ "${'$'}v" -lt ${l.minKhz} ] && echo ${l.minKhz} > ${l.minFile}
+            read -r v < ${l.maxFile}; [ -n "${'$'}v" ] && [ "${'$'}v" -gt ${l.maxKhz} ] && echo ${l.maxKhz} > ${l.maxFile}
+            read -r v < ${l.minFile}; [ -n "${'$'}v" ] && [ "${'$'}v" -lt ${l.minKhz} ] && echo ${l.minKhz} > ${l.minFile}
             true
             """.trimIndent()
         ).isSuccess
@@ -248,63 +265,20 @@ class PowerCalibrationEngine(
         if (pids.isNotEmpty()) shell.exec("kill ${pids.joinToString(" ")} 2>/dev/null; true")
     }
 
-    private suspend fun segment(sampler: String, cond: Condition, block: Int, loaded: Boolean): Raw {
-        val res = shell.exec("$SNAP\necho =MEAS\n${sampler.replace("@DUR_US@", SEGMENT_US.toString())}\necho =END\n$SNAP")
+    private suspend fun segment(sampler: String, durationUs: Long, cond: Condition, block: Int, loaded: Boolean): Raw {
+        val res = shell.exec("$SNAP\necho =MEAS\n${sampler.replace("@DUR_US@", durationUs.toString())}\necho =END\n$SNAP")
         require(res.isSuccess) { "Falha na leitura da bateria: ${res.stderr}" }
         val out = res.stdout
-        val samples = DnaMath.dropTornReads(DnaMath.parseSegment(out.substringAfter("=MEAS").substringBefore("=END")).samples)
+        val samples = DnaMath.parseSegment(out.substringAfter("=MEAS").substringBefore("=END")).samples
         return Raw(cond, block, loaded, out.substringBefore("=MEAS"), samples, out.substringAfter("=END"))
-    }
-
-    private fun loadSamplerScript(fgPath: String, tempPath: String?): String {
-        val raw = context.assets.open("scripts/dna_sample.sh").bufferedReader().use { it.readText() }
-        return raw
-            .replace("@FG@", fgPath)
-            .replace("@BAT@", HardwareSpec.BAT_DIR)
-            .replace("@GPUFREQ@", "${HardwareSpec.GPU_DEVFREQ_DIR}/cur_freq")
-            .replace("@TEMP@", tempPath.orEmpty())
-    }
-
-    private data class FuelGauge(val path: String, val fgResistor: Int?)
-
-    private suspend fun probeFuelGauge(): FuelGauge? {
-        val out = shell.exec(
-            """
-            for f in /sys/class/power_supply/*/fg_data; do
-              [ -r "${'$'}f" ] && grep -qi '^0x4d:' "${'$'}f" && { echo "FG=${'$'}f"; break; }
-            done
-            for p in /sys/firmware/devicetree/base/*/*fuelgauge*/fuelgauge,fg_resistor /sys/firmware/devicetree/base/*fuelgauge*/fuelgauge,fg_resistor; do
-              [ -f "${'$'}p" ] && { echo "R=$(od -An -tu1 "${'$'}p")"; break; }
-            done
-            """.trimIndent()
-        ).stdout
-        val path = out.lineSequence().firstOrNull { it.startsWith("FG=") }?.removePrefix("FG=")?.trim() ?: return null
-        val bytes = out.lineSequence().firstOrNull { it.startsWith("R=") }?.removePrefix("R=")
-            ?.trim()?.split(Regex("\\s+"))?.mapNotNull { it.toIntOrNull() }.orEmpty()
-        val resistor = if (bytes.size == 4) bytes.fold(0) { acc, b -> (acc shl 8) or b }.takeIf { it in 1..50 } else null
-        return FuelGauge(path, resistor)
-    }
-
-    private suspend fun batteryProblem(): String? {
-        val out = shell.exec(
-            "cat ${HardwareSpec.BAT_DIR}/status 2>/dev/null; " +
-                "for s in ac usb wireless pogo; do cat /sys/class/power_supply/${'$'}s/online 2>/dev/null; done"
-        ).stdout.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val status = out.firstOrNull().orEmpty()
-        val plugged = out.drop(1).any { it == "1" }
-        return when {
-            plugged || status.equals("Charging", true) || status.equals("Full", true) ->
-                "Desconecte o carregador: a calibração mede o consumo pela bateria."
-            !status.equals("Discharging", true) && status.isNotEmpty() ->
-                "A bateria não está descarregando ($status). Desconecte o carregador e desligue a Pausa de carga."
-            else -> null
-        }
     }
 
     private companion object {
         const val BLOCKS = 3
         const val SETTLE_MS = 1_500L
         const val SEGMENT_US = 5_000_000L
+        const val SEGMENT_US_SAMPLED = 6_000_000L
+        const val MIN_SAMPLED_READINGS = 10
         const val LOAD_MAX_S = 12
         const val CPU_TARGET_KHZ = 1_824_000
         const val PENDING_FILE = "power_cal_lock.txt"

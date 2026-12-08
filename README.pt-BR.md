@@ -14,8 +14,8 @@ O ExyVolt empacota módulos de kernel GKI específicos por SoC Exynos e ramo KMI
 | SoC | Código | GKI KMI | GPU | Auto-Sweep | Trilhos do PMIC (`te_rail`) | Qualidade do Silício |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Exynos 2600** | `s5e9965` | `android16-6.12` (KMI 6, 4k) | Xclipse 960 | CLDVFS ponto a ponto + 3D | Tabela de reguladores ESCA | ASV-G3 completo + fusíveis/OPP |
-| **Exynos 2400** | `s5e9945` | `android14-6.1` (KMI 11) | Xclipse 940 | SegmentSweep por clock + 3D | Tensão pedida no ACPM + minlock | Grupos ASV + conferência OPP |
-| **Exynos 1580** | `s5e8855` | `android15-6.6` (KMI 8, 4k) | Xclipse 540 | SegmentSweep por clock + 3D | Tabela de reguladores ESCA | Grupos ASV + conferência OPP |
+| **Exynos 2400** | `s5e9945` | `android14-6.1` (KMI 11) | Xclipse 940 | SegmentSweep por clock + 3D | Tensão pedida no ACPM + minlock | ASV completo + ECT `V*`/OPP |
+| **Exynos 1580** | `s5e8855` | `android15-6.6` (KMI 8, 4k) | Xclipse 540 | SegmentSweep por clock + 3D | Tabela de reguladores ESCA | ASV completo (`+modify`) + ECT/OPP |
 
 ## Recursos
 
@@ -24,16 +24,16 @@ O ExyVolt empacota módulos de kernel GKI específicos por SoC Exynos e ramo KMI
   - Sem curvas prontas embutidas: toda curva é medida no próprio aparelho e vinculada por impressão digital à tabela `fvmap` de fábrica.
   - `GuardTimeline` atribui travamentos atrasados do timeout da `sgpu` ao passo correto; `SweepCrash` detecta reinícios ou encerramentos no meio da varredura, coleta diagnósticos pós-boot (`reset_reason`, `boot_reset`, `last_kmsg`) e grava limites por clock para as próximas execuções.
   - Toda aplicação de tensão exige **confirmação em 15 segundos** (com reversão automática) e arma o `te_gguard`, uma guarda via kprobe que restaura a tensão de fábrica da GPU *antes* de `amdgpu_device_gpu_recover` rodar.
-  - Módulo opcional de boot para KernelSU / Magisk com **proteção anti-bootloop de 10 minutos** (3 boots falhos desativam automaticamente; undervolt manual de CPU nunca é aplicado no boot).
+  - Módulo opcional de boot para KernelSU / Magisk com **proteção anti-bootloop de 10 minutos** (uma falha de boot dentro da janela bloqueia os próximos boots até ser zerada; undervolt manual de CPU nunca é aplicado no boot).
 - **Silicon DNA**:
   - Mede a economia real da curva gerada pelo Sweep usando 6 blocos alternados A-B-B-A e intervalo de confiança de 95% (t de Student).
   - Usa o contador de carga de 32 bits do fuel gauge MAX77775 (`QH:QL`) quando disponível, com fallback para a corrente amostrada do driver.
 - **Raio-X (Energia e Silício)**:
-  - Consumo dinâmico por bloco com coeficientes do Exynos Profiler, calibração opcional dos clusters de CPU contra o contador de carga da bateria e atribuição de CPU/GPU fechada com a bateria (`SocAttribution`) em carga alta.
+  - Consumo dinâmico por bloco com coeficientes do Exynos Profiler, calibração opcional dos clusters de CPU contra a bateria (contador de carga MAX77775 ou corrente + tensão ADC ao vivo no `s2mf301`), compensação de utilização da GPU sem IFPO no Exynos 2400 e atribuição de CPU/GPU fechada com a bateria (`SocAttribution`) em carga alta.
   - Leitura ao vivo dos trilhos do PMIC (`te_rail`) com tensão atual, limites, compensação térmica e travas cruzadas entre domínios.
   - Detalhes da bateria e histórico vitalício CISD da Samsung.
   - Controle instantâneo de **SIOP** (`ssrm.disable`) com reinício automático do SDHMS e detecção de estado pendente (`SiopSync`), além de **Bypass de Bateria** (Slate Mode).
-  - **Qualidade do Silício** somente leitura (`te_asv`): grupos ASV, decodificação dos fusíveis ASV-G3 (Exynos 2600) e conferência cruzada com ECT e tabelas OPP do boot.
+  - **Qualidade do Silício** somente leitura (`te_asv`): grupos ASV do kernel, decodificação dos fusíveis OTP nos Exynos 2600 (`asv_s5e9965`), 2400 (`asv_s5e9945`) e 1580 (`asv_s5e8855`) e conferência cruzada com ECT (`G3_ASVG`, `V*`, `M*`) e tabelas OPP do boot.
 - **Sistema (Clocks e Governadores)**:
   - Sliders de faixa mínima/máxima por domínio de CPU e GPU com persistência por boot (`ClockRequests`) e indicação de teto térmico ou do sistema.
   - Seletor de governador de CPU e sub-governadores da `sgpu` (`conservative`, `interactive`, `profiler`, `static`), mantendo a GPU protegida dentro do `sgpu_governor` (governadores genéricos do devfreq causam kernel panic no driver `sgpu`).

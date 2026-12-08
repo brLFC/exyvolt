@@ -134,5 +134,33 @@ class PowerMathTest {
         assertEquals(PowerCoeffs("G3D", 13360, emptyList()), c[2])
         assertEquals(listOf(3, 4, 5), PowerMath.parseCpuList("3-5"))
         assertNull(PowerMath.parseCpuList("x"))
+        assertNull(PowerMath.parseCpuList("0-abc"))
+        assertNull(PowerMath.parseCpuList("0-2-4"))
+        assertNull(PowerMath.parseCpuList("-1"))
+    }
+
+    @Test
+    fun gpuBusyPctCompensatesIfpoTimeInStateInflation() {
+        val boot = mapOf("G3D" to listOf(252_000 to 493_750, 1_095_000 to 712_500))
+        val coeffs = listOf(PowerCoeffs("G3D", 13_360L, emptyList()))
+        val prev = PowerCounters(1_000_000L, emptyMap(), emptyMap(), mapOf(252_000 to 0L), mapOf("G3D" to 252_000), null, gpuBusyPct = 0)
+        // Awake in IFPO idle: time_in_state advances by full 2.5s wall interval, but gpu_busy is 0%.
+        val curIdle = PowerCounters(3_500_000L, emptyMap(), emptyMap(), mapOf(252_000 to 2_500_000L), mapOf("G3D" to 252_000), null, gpuBusyPct = 0)
+        val idlePb = PowerMath.breakdown(prev, curIdle, coeffs, boot, batteryMw = 1200.0)!!
+        assertEquals(0.0, idlePb.blocks.single().active, 1e-9)
+        assertEquals(0.0, idlePb.blocks.single().dynMw, 1e-9)
+        // Because idle GPU dynMw is now 0 instead of ~820 mW, SocAttribution can learn idle base cleanly.
+        assertEquals(1200.0, SocAttribution.baseSample(idlePb)!!, 1e-9)
+
+        // Under 80% active load (prev=60%, cur=100% -> midpoint 80%): active scales to 0.80.
+        val prevLoad = prev.copy(gpuBusyPct = 60)
+        val curLoad = curIdle.copy(gpuBusyPct = 100)
+        val loadPb = PowerMath.breakdown(prevLoad, curLoad, coeffs, boot, batteryMw = 4000.0)!!
+        assertEquals(0.80, loadPb.blocks.single().active, 1e-9)
+
+        // Suspended GPU (delta time_in_state == 0): active is 0 even if gpu_busy retains a stale 90%.
+        val curSusp = PowerCounters(3_500_000L, emptyMap(), emptyMap(), mapOf(252_000 to 0L), mapOf("G3D" to 252_000), null, gpuBusyPct = 90)
+        val suspPb = PowerMath.breakdown(prevLoad, curSusp, coeffs, boot, batteryMw = 1000.0)!!
+        assertEquals(0.0, suspPb.blocks.single().active, 1e-9)
     }
 }

@@ -103,7 +103,7 @@ internal object TickScripts {
             rl $dsu/scaling_cur_freq; echo "DSU_CUR=§{v:--}"
             rd $dsu/scaling_min_freq; echo "DSU_MIN=§v"
             rd $dsu/scaling_max_freq; echo "DSU_MAX=§v"
-            M=; for d in /sys/class/devfreq/17000010*; do [ -d "§d" ] && M=§d && break; done
+            M=; for d in /sys/class/devfreq/17000010* /sys/class/devfreq/*devfreq_mif; do [ -d "§d" ] && M=§d && break; done
             rd §M/cur_freq; echo "MIF_CUR=§v"
             rd §M/min_freq; echo "MIF_MIN=§v"
             rd §M/max_freq; echo "MIF_MAX=§v"

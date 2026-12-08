@@ -108,8 +108,6 @@ class SiliconDnaEngine(
         val valid: Boolean get() = powerMw != null && clockOk && fpsOk && fps > 0.0
     }
 
-    private data class FuelGauge(val path: String, val fgResistor: Int?)
-
     suspend fun run(onState: (SiliconDnaState) -> Unit): SiliconDnaReport = withContext(Dispatchers.IO) {
         fun progress(phase: String, p: Float, partial: DnaMath.Stats? = null) = onState(
             SiliconDnaState(
@@ -123,7 +121,7 @@ class SiliconDnaEngine(
         )
 
         progress("Conferindo bateria e curva...", 0.01f)
-        batteryProblem()?.let { error(it) }
+        FuelGaugeProbe.batteryProblem(shell, "o Silicon DNA")?.let { error(it) }
         val curve = repo.loadUsableCurve()
         val snap = repo.snapshotGpuForTest()
         val levels = snap.availableKhz.ifEmpty { curve.g3d.map { it.rateKhz }.sorted() }
@@ -135,9 +133,9 @@ class SiliconDnaEngine(
         val factoryMv = lockPoint.origUv / 1000.0
         val uvMv = (lockPoint.origUv + curve.steps[lockIdx] * HardwareSpec.STEP_UV) / 1000.0
 
-        val fg = probeFuelGauge()
+        val fg = FuelGaugeProbe.probe(shell)
         val tempPath = repo.resolveG3dTempPath()
-        val script = loadSamplerScript(fg?.path, tempPath)
+        val script = FuelGaugeProbe.loadSamplerScript(context, fg?.path, tempPath)
         val counters = GpuBenchEngine.RenderLoadCounters().apply { paused = true }
 
         try {
@@ -195,7 +193,7 @@ class SiliconDnaEngine(
                             uvErrors += counters.divergences.get() - d0
                         }
                         segments += buildSegment(uv, raw, frames, wallS, lockKhz, lsbMah, voltageFallback)
-                        if (i % 4 == 3) batteryProblem()?.let { error(it) }
+                        if (i % 4 == 3) FuelGaugeProbe.batteryProblem(shell, "o Silicon DNA")?.let { error(it) }
                     }
 
                     markFpsOutliers(segments)
@@ -266,7 +264,8 @@ class SiliconDnaEngine(
     private fun markFpsOutliers(segments: List<Segment>) {
         val fps = segments.filter { it.powerMw != null && it.clockOk && it.fps > 0 }.map { it.fps }.sorted()
         if (fps.isEmpty()) return
-        val median = fps[fps.size / 2]
+        val mid = fps.size / 2
+        val median = if (fps.size % 2 == 1) fps[mid] else (fps[mid - 1] + fps[mid]) / 2.0
         segments.forEach { s -> if (abs(s.fps - median) > median * 0.15) s.fpsOk = false }
     }
 
@@ -301,123 +300,80 @@ class SiliconDnaEngine(
         return DnaMath.parseSegment(res.stdout)
     }
 
-    private fun loadSamplerScript(fgPath: String?, tempPath: String?): String {
-        val raw = context.assets.open("scripts/dna_sample.sh").bufferedReader().use { it.readText() }
-        return raw
-            .replace("@FG@", fgPath.orEmpty())
-            .replace("@BAT@", HardwareSpec.BAT_DIR)
-            .replace("@GPUFREQ@", "${HardwareSpec.GPU_DEVFREQ_DIR}/cur_freq")
-            .replace("@TEMP@", tempPath.orEmpty())
-    }
-
-    /** Fuel gauge with readable QH:QL counter (MAX77775 etc.) and device tree fg_resistor. */
-    private suspend fun probeFuelGauge(): FuelGauge? {
-        val out = shell.exec(
-            """
-            for f in /sys/class/power_supply/*/fg_data; do
-              [ -r "${'$'}f" ] && grep -qi '^0x4d:' "${'$'}f" && { echo "FG=${'$'}f"; break; }
-            done
-            for p in /sys/firmware/devicetree/base/*/*fuelgauge*/fuelgauge,fg_resistor /sys/firmware/devicetree/base/*fuelgauge*/fuelgauge,fg_resistor; do
-              [ -f "${'$'}p" ] && { echo "R=$(od -An -tu1 "${'$'}p")"; break; }
-            done
-            """.trimIndent()
-        ).stdout
-        val path = out.lineSequence().firstOrNull { it.startsWith("FG=") }?.removePrefix("FG=")?.trim() ?: return null
-        val bytes = out.lineSequence().firstOrNull { it.startsWith("R=") }?.removePrefix("R=")
-            ?.trim()?.split(Regex("\\s+"))?.mapNotNull { it.toIntOrNull() }.orEmpty()
-        // Device tree u32 property: 4 big-endian bytes.
-        val resistor = if (bytes.size == 4) bytes.fold(0) { acc, b -> (acc shl 8) or b }.takeIf { it in 1..50 } else null
-        return FuelGauge(path, resistor)
-    }
-
     private suspend fun readVoltageNowV(): Double? =
         shell.readFile("${HardwareSpec.BAT_DIR}/voltage_now")?.trim()?.toLongOrNull()?.div(1_000_000.0)
-
-    /** While charging, battery current does not measure device draw: returns reason or null if ready. */
-    private suspend fun batteryProblem(): String? {
-        val out = shell.exec(
-            "cat ${HardwareSpec.BAT_DIR}/status 2>/dev/null; " +
-                "for s in ac usb wireless pogo; do cat /sys/class/power_supply/${'$'}s/online 2>/dev/null; done"
-        ).stdout.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val status = out.firstOrNull().orEmpty()
-        val plugged = out.drop(1).any { it == "1" }
-        return when {
-            plugged || status.equals("Charging", true) || status.equals("Full", true) ->
-                "Desconecte o carregador: o Silicon DNA mede o consumo pela bateria."
-            !status.equals("Discharging", true) && status.isNotEmpty() ->
-                "A bateria não está descarregando ($status). Desconecte o carregador e desligue a Pausa de carga."
-            else -> null
-        }
-    }
 
     /** Exports the Silicon DNA card as a 1080x1350 PNG to /sdcard/Download/ExyVolt_SiliconDNA.png. */
     suspend fun exportCardPng(report: SiliconDnaReport): String = withContext(Dispatchers.IO) {
         val w = 1080
         val h = 1350
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(0f, 0f, 0f, h.toFloat(), 0xFF101520.toInt(), 0xFF070A10.toInt(), Shader.TileMode.CLAMP)
-        }
-        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
-
-        val cardRect = RectF(64f, 64f, w - 64f, h - 64f)
-        val cardFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(64f, 64f, 64f, h - 64f, 0x262196F3, 0xCC0D1018.toInt(), Shader.TileMode.CLAMP)
-        }
-        c.drawRoundRect(cardRect, 48f, 48f, cardFill)
-        val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 3f
-            color = 0xAA7DD3FC.toInt()
-        }
-        c.drawRoundRect(cardRect, 48f, 48f, rimPaint)
-
-        val mono = Typeface.MONOSPACE
-        val titleP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF7DD3FC.toInt()
-            typeface = Typeface.create(mono, Typeface.BOLD)
-            textSize = 32f
-            letterSpacing = 0.18f
-        }
-        val bigP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFF5F9FF.toInt()
-            typeface = Typeface.create(mono, Typeface.BOLD)
-            textSize = 92f
-        }
-        val labelP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF9AA8BC.toInt()
-            typeface = mono
-            textSize = 30f
-        }
-        val valP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFF5F9FF.toInt()
-            typeface = Typeface.create(mono, Typeface.BOLD)
-            textSize = 40f
-        }
-
-        c.drawText("EXYVOLT · SILICON DNA", 120f, 165f, titleP)
-        c.drawText(dnaHeadline(report), 120f, 290f, bigP)
-        c.drawText(dnaVerdictText(report.verdict), 120f, 350f, labelP)
-        c.drawText("${ChipProfiles.current.name} · ${ChipProfiles.current.gpuName} · GPU travada em ${report.lockMhz} MHz", 120f, 398f, labelP)
-
-        var y = 500f
-        fun drawMetric(lbl: String, v: String) {
-            c.drawText(lbl, 120f, y, labelP)
-            c.drawText(v, 120f, y + 50f, valP)
-            y += 124f
-        }
-
-        drawMetric("TENSÃO DA GPU (FÁBRICA → CURVA)", "${fmt1(report.factoryMv)} → ${fmt1(report.uvMv)} mV")
-        drawMetric("CONSUMO DO APARELHO (FÁBRICA → CURVA)", "${fmtW(report.factoryPowerMw)} → ${fmtW(report.uvPowerMw)} W")
-        drawMetric("ENERGIA POR QUADRO", "${fmt2(report.factoryMjPerFrame)} → ${fmt2(report.uvMjPerFrame)} mJ")
-        drawMetric("TEMPERATURA DA GPU (INÍCIO → FIM)", "${report.gpuTempStartC?.let { fmt1(it) } ?: "—"} → ${report.gpuTempEndC?.let { fmt1(it) } ?: "—"} °C")
-        drawMetric("MÉTODO", "${report.blocksUsed}/${report.blocksTotal} blocos A-B-B-A · ${report.source.label}")
-
         val tmp = File(context.cacheDir, "ExyVolt_SiliconDNA.png")
-        FileOutputStream(tmp).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
-        bmp.recycle()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            val c = Canvas(bmp)
+
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, 0f, 0f, h.toFloat(), 0xFF101520.toInt(), 0xFF070A10.toInt(), Shader.TileMode.CLAMP)
+            }
+            c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
+
+            val cardRect = RectF(64f, 64f, w - 64f, h - 64f)
+            val cardFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(64f, 64f, 64f, h - 64f, 0x262196F3, 0xCC0D1018.toInt(), Shader.TileMode.CLAMP)
+            }
+            c.drawRoundRect(cardRect, 48f, 48f, cardFill)
+            val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 3f
+                color = 0xAA7DD3FC.toInt()
+            }
+            c.drawRoundRect(cardRect, 48f, 48f, rimPaint)
+
+            val mono = Typeface.MONOSPACE
+            val titleP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF7DD3FC.toInt()
+                typeface = Typeface.create(mono, Typeface.BOLD)
+                textSize = 32f
+                letterSpacing = 0.18f
+            }
+            val bigP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFFF5F9FF.toInt()
+                typeface = Typeface.create(mono, Typeface.BOLD)
+                textSize = 92f
+            }
+            val labelP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF9AA8BC.toInt()
+                typeface = mono
+                textSize = 30f
+            }
+            val valP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFFF5F9FF.toInt()
+                typeface = Typeface.create(mono, Typeface.BOLD)
+                textSize = 40f
+            }
+
+            c.drawText("EXYVOLT · SILICON DNA", 120f, 165f, titleP)
+            c.drawText(dnaHeadline(report), 120f, 290f, bigP)
+            c.drawText(dnaVerdictText(report.verdict), 120f, 350f, labelP)
+            c.drawText("${ChipProfiles.current.name} · ${ChipProfiles.current.gpuName} · GPU travada em ${report.lockMhz} MHz", 120f, 398f, labelP)
+
+            var y = 500f
+            fun drawMetric(lbl: String, v: String) {
+                c.drawText(lbl, 120f, y, labelP)
+                c.drawText(v, 120f, y + 50f, valP)
+                y += 124f
+            }
+
+            drawMetric("TENSÃO DA GPU (FÁBRICA → CURVA)", "${fmt1(report.factoryMv)} → ${fmt1(report.uvMv)} mV")
+            drawMetric("CONSUMO DO APARELHO (FÁBRICA → CURVA)", "${fmtW(report.factoryPowerMw)} → ${fmtW(report.uvPowerMw)} W")
+            drawMetric("ENERGIA POR QUADRO", "${fmt2(report.factoryMjPerFrame)} → ${fmt2(report.uvMjPerFrame)} mJ")
+            drawMetric("TEMPERATURA DA GPU (INÍCIO → FIM)", "${report.gpuTempStartC?.let { fmt1(it) } ?: "—"} → ${report.gpuTempEndC?.let { fmt1(it) } ?: "—"} °C")
+            drawMetric("MÉTODO", "${report.blocksUsed}/${report.blocksTotal} blocos A-B-B-A · ${report.source.label}")
+
+            FileOutputStream(tmp).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
+        } finally {
+            bmp.recycle()
+        }
 
         val dst = "/sdcard/Download/ExyVolt_SiliconDNA.png"
         val res = shell.exec("cp ${RootShell.shellQuote(tmp.absolutePath)} ${RootShell.shellQuote(dst)} && chmod 644 ${RootShell.shellQuote(dst)}")
@@ -432,9 +388,9 @@ class SiliconDnaEngine(
         const val IDLE_US = 5_000_000L
         const val WARMUP_US = 8_000_000L
 
-        private fun fmt1(v: Double) = "%.1f".format(v)
-        private fun fmt2(v: Double) = "%.2f".format(v)
-        private fun fmtW(mw: Double) = "%.2f".format(mw / 1000.0)
+        private fun fmt1(v: Double) = if (v.isFinite()) "%.1f".format(v) else "—"
+        private fun fmt2(v: Double) = if (v.isFinite()) "%.2f".format(v) else "—"
+        private fun fmtW(mw: Double) = if (mw.isFinite()) "%.2f".format(mw / 1000.0) else "—"
 
         /** Headline: saving +/- CI (or why no figure is available). */
         fun dnaHeadline(r: SiliconDnaReport): String = when (r.verdict) {

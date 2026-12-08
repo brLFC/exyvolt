@@ -143,5 +143,50 @@ class SupportLogTest {
         assertTrue(script.indexOf("ÚLTIMO REINÍCIO") in 1 until script.indexOf("ANEXO · CONFIG DO KERNEL"))
         assertTrue(script.contains("@@last_kmsg"))
         assertFalse(script.contains("reset_summary"))
+        // Porting probes added for 1-shot new SoC/kernel onboarding.
+        listOf("abi_config:", "cooling_device*", "battery_probe:", "regulator-offset", "power-rail-offset", "current_utilization", "gpu_busy", "dvfs_table")
+            .forEach { assertTrue("script sem $it", script.contains(it)) }
+    }
+
+    @Test
+    fun assembleBuildsPortingReadinessDigestForNewAndKnownSocs() {
+        val device = """
+            ## PROPRIEDADES
+            ro.soc.model=s5e9955
+
+            ## SÍMBOLOS DOS MÓDULOS DO EXYVOLT
+            K get_fvmap_base exynos_esca
+            K cal_dfs_set_rate cmupmucal
+            K cal_asv_get_grp cmupmucal
+            K get_esca_dump_addr exynos_esca
+            P amdgpu_device_gpu_recover sgpu
+
+            ## GPU
+            gpu_busy: 12
+            time_in_state da sgpu: 14 clocks
+
+            ## ENERGIA
+            battery_probe: status=Discharging current_now=-485000 voltage_now=3950000 slate=sim
+
+            ## DEVICE TREE (PROFILER E IDS DE DVFS)
+            exynos-gpu-profiler: power-coefficient=0x00003430
+            rail_dt cal-if/regulator-offset=0x000017d4
+
+            ## DEBUGFS
+            O cpu0 1800000000 750000
+            ect: 82 tabelas
+        """.trimIndent()
+        val out = SupportLog.assemble("# cabeçalho\n", device, listOf("get_fvmap_base", "cal_dfs_set_rate", "cal_asv_get_grp", "get_esca_dump_addr"))
+        assertTrue(out, out.contains("## RESUMO DE PORTABILIDADE"))
+        assertTrue(out, out.contains("perfil no app: novo chip (Exynos 2500 (s5e9955))"))
+        assertTrue(out, out.contains("fvmap=sim · cal=sim · esca_dump=sim · kprobe_gpu=sim"))
+        assertTrue(out, out.contains("gpu energia: sgpu time_in_state + gpu_busy/utilização"))
+        assertTrue(out, out.contains("corrente do driver (sem fg_data) · unidade current_now ≈ uA · profiler DT=sim"))
+        assertTrue(out, out.contains("debugfs opp=sim · ect=sim · offsets de trilho DT=sim"))
+        // Blank line separates readiness digest from ## PROPRIEDADES.
+        assertTrue(out, out.contains("offsets de trilho DT=sim\n\n## PROPRIEDADES"))
+        // ACPM chip (Exynos 2400) clarifies esca_dump=não (ACPM).
+        val acpmOut = SupportLog.assemble("# cabeçalho\n", device.replace("exynos_esca", "exynos_acpm").replace("K get_esca_dump_addr exynos_acpm\n", ""), listOf("get_fvmap_base"))
+        assertTrue(acpmOut, acpmOut.contains("esca_dump=não (ACPM)"))
     }
 }

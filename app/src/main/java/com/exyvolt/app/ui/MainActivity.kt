@@ -30,7 +30,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -182,7 +181,11 @@ fun ExyVoltApp(state: KernelUiState, vm: KernelViewModel) {
                 FloatingGlassDock(
                     selected = state.tab,
                     onSelect = vm::selectTab,
-                    busyTab = if (state.sweep.running || state.dna.running) MainTab.SWEEP else null
+                    busyTab = when {
+                        state.sweep.running || state.dna.running -> MainTab.SWEEP
+                        state.powerCalState.running -> MainTab.DIAGNOSTICS
+                        else -> null
+                    }
                 )
                 Spacer(Modifier.height(10.dp))
             }

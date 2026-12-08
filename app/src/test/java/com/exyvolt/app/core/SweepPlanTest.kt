@@ -338,4 +338,21 @@ class SweepPlanTest {
         // Empty list = failed to read: fall back to the profile's clocks.
         assertEquals(14, SweepPlan.forChip(e2400, s24G3d).targets.size)
     }
+
+    @Test
+    fun pointSweepClampsDropsToCapAndFloor() {
+        val plan = SweepPlan.forChip(e2600, s26G3d) as SweepPlan.PointSweep
+        val extreme = mapOf(
+            s26G3d.first().rateKhz to -5,
+            s26G3d[13].rateKhz to 999
+        )
+        val solved = plan.solve(extreme)
+        // Negative drop must never raise voltage above stock.
+        assertEquals(s26G3d.first().origUv, solved[0])
+        // Huge drop must clamp to MAX_GPU_DROP_STEPS and never drop below FLOOR_UV.
+        assertTrue(solved[13] >= HardwareSpec.FLOOR_UV)
+        assertTrue(s26G3d[13].origUv - solved[13] <= HardwareSpec.MAX_GPU_DROP_STEPS * HardwareSpec.STEP_UV)
+        // Derived index 14 must also respect FLOOR_UV.
+        assertTrue(solved[14] >= HardwareSpec.FLOOR_UV)
+    }
 }

@@ -18,12 +18,9 @@ import kotlin.coroutines.coroutineContext
 
 @Immutable
 data class SweepPointResult(
-    val index: Int,
     val mhz: Int,
-    val origMv: Double,
     val bestSafeMv: Double,
     val dropSteps: Int,
-    val throughputRatioPct: Double?,
     val validatedRender: Boolean,
     val status: String
 )
@@ -181,7 +178,7 @@ class AutoSweepEngine(
         val results = mutableListOf<SweepPointResult>()
 
         // Recover any prior unfinished Sweep (report + cap) before starting a fresh run.
-        val prior = runCatching { recoverInterrupted() }.getOrNull()
+        val prior = runSuspendCatching { recoverInterrupted() }.getOrNull()
         runCatching { logFile.writeText("") }
 
         fun log(msg: String) {
@@ -315,7 +312,6 @@ class AutoSweepEngine(
                 var calibratedIters = 0
                 var stockGolden: Long? = null
                 var lastGoodStep = 0
-                var lastRatioPct = 100.0
                 // A prior reboot happened at this clock: stop one step above the crashing step.
                 val crashCap = crashCaps.capFor(khz, mhz)?.takeIf { it < target.maxSteps }
                 val maxSt = crashCap ?: target.maxSteps
@@ -389,7 +385,7 @@ class AutoSweepEngine(
                         val retry = withContext(glDispatcher) {
                             runner.measure(samples = 5, fixedIters = if (calibratedIters > 0) calibratedIters else res.calibratedIters, expectedGolden = stockGolden ?: res.goldenHash)
                         }
-                        if (retry.ok && retry.spreadPct < res.spreadPct) res = retry
+                        if (!retry.ok || retry.spreadPct < res.spreadPct) res = retry
                     }
 
                     val curAfter = readGpuCurKhz()
@@ -426,7 +422,6 @@ class AutoSweepEngine(
                         val bestMinMs = minOf(res.minBatchMs, if (res2.ok) res2.minBatchMs else res.minBatchMs)
                         baselineRate = 1000.0 / bestMinMs.coerceAtLeast(0.01)
                         lastGoodStep = 0
-                        lastRatioPct = 100.0
                         log("[${mhz}MHz st=0 ${mv(testUv)}mV pts=$pointsTag] BASE min=${"%.2f".format(bestMinMs)}ms med=${"%.2f".format(res.medianBatchMs)}ms spr=${"%.1f".format(res.spreadPct)}% disp=$calibratedIters cur=$curAfter T=${"%.1f".format(tempC)}C")
                         st++
                         continue
@@ -498,7 +493,6 @@ class AutoSweepEngine(
                     }
 
                     lastGoodStep = st
-                    lastRatioPct = ratioPct
                     st++
                 }
 
@@ -525,12 +519,9 @@ class AutoSweepEngine(
                 measured += target
 
                 results += SweepPointResult(
-                    index = target.points.first(),
                     mhz = mhz,
-                    origMv = target.stockUv / 1000.0,
                     bestSafeMv = safeUv / 1000.0,
                     dropSteps = -safeDrop,
-                    throughputRatioPct = lastRatioPct,
                     validatedRender = false,
                     status = "ok (-$safeDrop · $stopReason)"
                 )

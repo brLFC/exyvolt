@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
 import com.exyvolt.app.core.BlockPower
+import com.exyvolt.app.core.DnaMath
 import com.exyvolt.app.core.PowerBreakdown
 import com.exyvolt.app.core.PowerMath
 import com.exyvolt.app.ui.theme.LocalExyPalette
@@ -158,7 +159,8 @@ internal fun PowerBlocksCard(state: KernelUiState, vm: KernelViewModel) {
                 Text(
                     when {
                         calRun.running -> "aparelho parado, tela ligada"
-                        cal != null -> SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(cal.stampMs))
+                        cal != null -> SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(cal.stampMs)) +
+                            if (cal.source == DnaMath.Source.SAMPLED) " · corrente" else ""
                         charging -> "desconecte o carregador para calibrar"
                         else -> "estimativa do kernel · calibrar leva ~6 min"
                     },

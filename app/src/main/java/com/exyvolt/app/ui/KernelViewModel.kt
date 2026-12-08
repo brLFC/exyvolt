@@ -42,6 +42,7 @@ import com.exyvolt.app.core.SiliconReport
 import com.exyvolt.app.core.SupportLog
 import com.exyvolt.app.core.SweepCrash
 import com.exyvolt.app.core.TelemetrySnapshot
+import com.exyvolt.app.core.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -265,11 +266,11 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             // Bundled .ko files changed (app update)? Old adapted copies were discarded.
-            val modulesChanged = runCatching { moduleEngine.syncBundledModules() }.getOrDefault(false)
-            val rootOk = runCatching { repo.requestRootDirect() }.getOrDefault(false)
+            val modulesChanged = runSuspendCatching { moduleEngine.syncBundledModules() }.getOrDefault(false)
+            val rootOk = runSuspendCatching { repo.requestRootDirect() }.getOrDefault(false)
             _ui.update { it.copy(rootGranted = rootOk, rootChecked = true) }
             if (modulesChanged) {
-                val report = if (rootOk) runCatching { moduleEngine.adaptAllForCurrentKernel() }.getOrNull() else null
+                val report = if (rootOk) runSuspendCatching { moduleEngine.adaptAllForCurrentKernel() }.getOrNull() else null
                 val (r, t) = moduleEngine.adaptedCountForCurrentKernel()
                 _ui.update {
                     it.copy(
@@ -304,6 +305,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         uiVisible = false
         refreshJob?.cancel()
         refreshJob = null
+        prevPower = null
         stopRootWatch()
         powerBaseMw?.let { prefs.edit().putFloat(PREF_POWER_BASE, it.toFloat()).apply() }
     }
@@ -321,7 +323,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
                     val battery = s.tab == MainTab.DIAGNOSTICS && s.diagSubTab == DiagSubTab.POWER && !s.showSettings
                     val now = SystemClock.elapsedRealtime()
                     val slow = battery && (s.battery == null || batterySlowAt.let { it == null || now - it >= BATTERY_SLOW_MS })
-                    runCatching {
+                    runSuspendCatching {
                         repo.readTick(
                             withPower = power,
                             withClocks = s.tab == MainTab.SYSTEM && !s.showSettings,
@@ -359,9 +361,9 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     private fun ensurePowerModel() {
         if (!powerCoeffs.isNullOrEmpty() || powerSetupJob?.isActive == true || !_ui.value.rootGranted) return
         powerSetupJob = viewModelScope.launch {
-            val coeffs = runCatching { repo.readPowerCoeffs() }.getOrDefault(emptyList())
+            val coeffs = runSuspendCatching { repo.readPowerCoeffs() }.getOrDefault(emptyList())
             // debugfs is mounted and unmounted by the script: never run concurrently with another op.
-            bootVolt = runCatching { hwMutex.withLock { repo.readBootVoltTables() } }.getOrDefault(emptyMap())
+            bootVolt = runSuspendCatching { hwMutex.withLock { repo.readBootVoltTables() } }.getOrDefault(emptyMap())
             powerCoeffs = coeffs
         }
     }
@@ -412,7 +414,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { recoverInterruptedCalibration() }
         viewModelScope.launch { recoverInterruptedSweep() }
         viewModelScope.launch {
-            runCatching { repo.ensureDataDir() }
+            runSuspendCatching { repo.ensureDataDir() }
             reloadCurvaPreview()
             refreshKsuNow()
         }
@@ -421,7 +423,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     /** App killed mid-power-calibration? Restore locked clocks to their prior state. */
     private suspend fun recoverInterruptedCalibration() {
         if (calJob?.isActive == true) return
-        val recovered = runCatching { hwMutex.withLock { calEngine.recoverInterrupted() } }.getOrDefault(false)
+        val recovered = runSuspendCatching { hwMutex.withLock { calEngine.recoverInterrupted() } }.getOrDefault(false)
         if (recovered) _ui.update { it.copy(message = "Uma calibração foi interrompida: clocks devolvidos ao estado de antes.") }
     }
 
@@ -450,19 +452,19 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Loads the last interrupted Sweep report and reboot caps from disk into UI state. */
     private suspend fun refreshSweepCrashState() {
-        val report = runCatching { sweepEngine.loadInterruption() }.getOrNull()
-        val caps = runCatching { sweepEngine.loadCaps() }.getOrDefault(emptyMap())
+        val report = runSuspendCatching { sweepEngine.loadInterruption() }.getOrNull()
+        val caps = runSuspendCatching { sweepEngine.loadCaps() }.getOrDefault(emptyMap())
         _ui.update { it.copy(sweepInterruption = report, sweepCaps = caps) }
     }
 
     private suspend fun reloadCurvaPreview() {
-        val text = runCatching { repo.readCurvaText() }.getOrNull()
+        val text = runSuspendCatching { repo.readCurvaText() }.getOrNull()
         val points = text?.let { runCatching { FvmapMath.parseCurvaText(it) }.getOrNull() }.orEmpty()
         _ui.update { it.copy(curvaPoints = points, curvaSource = FvmapMath.detectCurvaSource(text)) }
     }
 
     private suspend fun refreshKsuNow() {
-        runCatching { repo.getKsuStatus() }.onSuccess { st -> _ui.update { it.copy(ksuStatus = st) } }
+        runSuspendCatching { repo.getKsuStatus() }.onSuccess { st -> _ui.update { it.copy(ksuStatus = st) } }
     }
 
     // --- Welcome ---
@@ -472,7 +474,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val hadRoot = _ui.value.rootGranted
             _ui.update { it.copy(busy = true, error = null, message = null) }
-            val ok = runCatching { repo.requestRootDirect() }.getOrDefault(false)
+            val ok = runSuspendCatching { repo.requestRootDirect() }.getOrDefault(false)
             _ui.update {
                 it.copy(
                     busy = false,
@@ -500,7 +502,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
                     val st = _ui.value
                     if (!st.showOnboarding || st.rootGranted) return@launch
                     if (!st.busy) {
-                        val ok = runCatching { repo.requestRootDirect() }.getOrDefault(false)
+                        val ok = runSuspendCatching { repo.requestRootDirect() }.getOrDefault(false)
                         if (ok) {
                             _ui.update { it.copy(rootGranted = true, rootChecked = true, error = null) }
                             onRootBecameAvailable()
@@ -605,7 +607,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
                 return
             }
             prefs.edit().remove(PREF_TEST_RUNNING).remove(PREF_TEST_MODULE).apply()
-            val legacy = runCatching { repo.loadedLegacyGpuModules() }.getOrDefault(emptyList())
+            val legacy = runSuspendCatching { repo.loadedLegacyGpuModules() }.getOrDefault(emptyList())
             applyTestResults(tests, legacy)
         } finally {
             _ui.update { it.copy(busy = false, welcomeStep = null) }
@@ -905,7 +907,8 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     fun revertPendingNow() = revertPendingConfirm(auto = false)
 
     private fun revertPendingConfirm(auto: Boolean) {
-        confirmJob?.cancel()
+        if (!auto) confirmJob?.cancel()
+        confirmJob = null
         val revert = pendingRevert ?: return
         pendingRevert = null
         pendingOnConfirm = null
@@ -990,7 +993,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     fun adjustManualPoint(domain: String, index: Int, deltaChange: Int, maxDropCap: Int) {
         val pts = _ui.value.fvmapPoints.filter { it.domain == domain }.sortedBy { it.index }
         if (pts.isEmpty() || index !in pts.indices) return
-        val current = _ui.value.manualDeltas[domain]?.toMutableList()
+        val current = _ui.value.manualDeltas[domain]?.takeIf { it.size == pts.size }?.toMutableList()
             ?: pts.map { it.deltaSteps }.toMutableList()
         val origUv = pts[index].origUv
         val floorDrop = ((origUv - HardwareSpec.FLOOR_UV) / HardwareSpec.STEP_UV).coerceAtLeast(0)
@@ -1003,7 +1006,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     fun shiftManualDomainAll(domain: String, deltaChange: Int, maxDropCap: Int) {
         val pts = _ui.value.fvmapPoints.filter { it.domain == domain }.sortedBy { it.index }
         if (pts.isEmpty()) return
-        val current = _ui.value.manualDeltas[domain]?.toMutableList()
+        val current = _ui.value.manualDeltas[domain]?.takeIf { it.size == pts.size }?.toMutableList()
             ?: pts.map { it.deltaSteps }.toMutableList()
         for (i in pts.indices) {
             val floorDrop = ((pts[i].origUv - HardwareSpec.FLOOR_UV) / HardwareSpec.STEP_UV).coerceAtLeast(0)
@@ -1040,7 +1043,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
             _ui.update { it.copy(error = "Leia a fvmap da GPU antes de salvar.") }
             return
         }
-        val deltas = _ui.value.manualDeltas["G3D"] ?: pts.map { it.deltaSteps }
+        val deltas = _ui.value.manualDeltas["G3D"]?.takeIf { it.size == pts.size } ?: pts.map { it.deltaSteps }
         val text = buildString {
             appendLine("# Curva G3D salva manualmente na aba Avançado")
             FvmapMath.fingerprintHeader(pts).takeIf { it.isNotEmpty() }?.let { appendLine(it) }
@@ -1064,7 +1067,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Rereads fvmap (inside an already-serialized operation) without touching drafts. */
     private suspend fun refreshFvmapPoints() {
-        runCatching { repo.readLiveFvmap() }.onSuccess { table ->
+        runSuspendCatching { repo.readLiveFvmap() }.onSuccess { table ->
             _ui.update { it.copy(fvmapPoints = table.points, fvmapStatus = table.status) }
             cacheFactoryG3d(table.points)
         }
@@ -1078,7 +1081,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
      */
     private suspend fun syncFvmapWithKernel() {
         if (_ui.value.fvmapPoints.isEmpty()) return
-        runCatching { repo.readLiveFvmap() }.onSuccess { table ->
+        runSuspendCatching { repo.readLiveFvmap() }.onSuccess { table ->
             val live = table.points.groupBy { it.domain }.mapValues { (_, l) -> l.sortedBy { it.index }.map { it.deltaSteps } }
             _ui.update { it.copy(fvmapPoints = table.points, fvmapStatus = table.status, manualDeltas = live) }
             cacheFactoryG3d(table.points)
@@ -1226,10 +1229,6 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- Settings ---
 
-    fun refreshKsu() {
-        viewModelScope.launch { refreshKsuNow() }
-    }
-
     fun installKsuModule() = runAction {
         repo.installKsuModule().also { refreshKsuNow() }
     }
@@ -1257,13 +1256,13 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Loads and unloads each adapted module so the kernel verifies CRCs, vermagic, and layout. */
     fun testModulesInKernel() = runAction {
-        prefs.edit().putString(PREF_TEST_RUNNING, verifyKey()).commit()
+        prefs.edit().putString(PREF_TEST_RUNNING, verifyKey()).remove(PREF_TEST_MODULE).commit()
         val results = try {
-            repo.testModulesInKernel()
+            repo.testModulesInKernel { mod -> prefs.edit().putString(PREF_TEST_MODULE, mod).commit() }
         } finally {
-            prefs.edit().remove(PREF_TEST_RUNNING).apply()
+            prefs.edit().remove(PREF_TEST_RUNNING).remove(PREF_TEST_MODULE).apply()
         }
-        applyTestResults(results, runCatching { repo.loadedLegacyGpuModules() }.getOrDefault(emptyList()))
+        applyTestResults(results, runSuspendCatching { repo.loadedLegacyGpuModules() }.getOrDefault(emptyList()))
         val rejected = results.filter { it.status == KernelRepository.KernelModuleTest.Status.REJECTED }
         val skipped = results.count { it.status == KernelRepository.KernelModuleTest.Status.SKIPPED }
         when {
@@ -1396,10 +1395,10 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadClockDomains() {
         viewModelScope.launch {
-            runCatching { repo.readClockDomains() }
+            runSuspendCatching { repo.readClockDomains() }
                 .onSuccess { list -> _ui.update { it.copy(clockDomains = list) } }
-                .onFailure { exc -> if (exc !is CancellationException) _ui.update { it.copy(error = exc.message ?: "Erro ao ler clocks.") } }
-            runCatching { repo.readGpuGovernorInfo() }
+                .onFailure { exc -> _ui.update { it.copy(error = exc.message ?: "Erro ao ler clocks.") } }
+            runSuspendCatching { repo.readGpuGovernorInfo() }
                 .onSuccess { gov -> _ui.update { it.copy(gpuGov = gov) } }
         }
     }
@@ -1441,8 +1440,8 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun refreshGpuGovState() {
-        val gov = runCatching { repo.readGpuGovernorInfo() }.getOrNull()
-        val list = runCatching { repo.readClockDomains() }.getOrNull()
+        val gov = runSuspendCatching { repo.readGpuGovernorInfo() }.getOrNull()
+        val list = runSuspendCatching { repo.readClockDomains() }.getOrNull()
         _ui.update { it.copy(gpuGov = gov ?: it.gpuGov, clockDomains = list ?: it.clockDomains) }
     }
 
@@ -1518,7 +1517,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         val g3d = points.filter { it.domain == "G3D" }.sortedBy { it.index }
         if (g3d.size != HardwareSpec.GPU_LEVELS) return
         // A table that arrived already undervolted (boot module loaded before the app) must not become "stock".
-        if (runCatching { repo.g3dMatchesBoot(g3d) }.getOrNull() == false) return
+        if (runSuspendCatching { repo.g3dMatchesBoot(g3d) }.getOrNull() == false) return
         prefs.edit().putString("g3d_factory", g3d.joinToString(";") { "${it.index}:${it.rateKhz}:${it.origUv}" }).apply()
         val factory = g3d.map { it.copy(curUv = it.origUv) }
         _ui.update { it.copy(factoryG3d = factory) }

@@ -46,7 +46,8 @@ class ChipProfileTest {
         assertEquals(9, g3d.count { it.rateKhz in e1580.gpuFreqsKhz })
         assertTrue(e1580.autoSweep)
         assertFalse(e1580.autoSweepPointwise)
-        assertFalse(e1580.siliconDecode)
+        assertTrue(e1580.siliconDecode)
+        assertEquals(AsvLayout.EXYNOS_1580, e1580.asvLayout)
         // android15-6.6 sec_battery queries uA from the fuel gauge; only 2400 queries mA.
         assertFalse(e1580.batteryCurrentMa)
         assertTrue(e2400.batteryCurrentMa)
@@ -102,7 +103,8 @@ class ChipProfileTest {
         assertEquals(listOf("CPUCL2", "CPUCL1", "CPUCL0", "G3D", "DSU", "MIF", "INT"), rep.domains.map { it.key })
         assertEquals(8, rep.domains.first { it.key == "CPUCL2" }.group)
         assertEquals(7, rep.domains.first { it.key == "G3D" }.group)
-        assertNull(rep.asvTableVersion)
+        assertEquals(4, rep.asvTableVersion)
+        assertEquals(13, rep.asbVersion)
         assertNull(rep.groupCheck)
         listOf("CPUCL2", "CPUCL1", "CPUCL0", "G3D").forEach { k ->
             assertEquals(k, FvTrust.CLEAN, rep.domains.first { it.key == k }.check?.trust)
@@ -191,7 +193,8 @@ class ChipProfileTest {
         assertEquals(4, g3d.count { it.rateKhz in e2400.gpuFreqsKhz })
         assertTrue(e2400.autoSweep)
         assertFalse(e2400.autoSweepPointwise)
-        assertFalse(e2400.siliconDecode)
+        assertTrue(e2400.siliconDecode)
+        assertEquals(AsvLayout.EXYNOS_2400, e2400.asvLayout)
     }
 
     @Test
@@ -207,24 +210,155 @@ class ChipProfileTest {
     }
 
     @Test
-    fun exynos2400SiliconReportUsesKernelGroupsAndSkipsThe2600Decoders() {
-        val te = SiliconMath.parseTeAsv(
-            listOf("MIF 6", "INT 7", "CPUCL0 6", "CPUCL1L 7", "CPUCL1H 6", "CPUCL2 8", "DSU 7", "G3D 8").joinToString("\n") { "te_asv G $it" } +
-                "\nte_asv A 0x0c ret=0 val=0x00052588"
-        )
+    fun exynos2400SiliconReportDecodesFusesAndVTablesFromRealHardwareLog() {
+        // Real SM-S926B te_asv output (suporte-s5e9945-20261206-1854.txt).
+        val rawAsv = """
+            te_asv G MIF 6
+            te_asv G INT 7
+            te_asv G CPUCL0 6
+            te_asv G CPUCL1L 7
+            te_asv G CPUCL1H 6
+            te_asv G CPUCL2 8
+            te_asv G DSU 7
+            te_asv G G3D 8
+            te_asv A 0x00 ret=0 val=0x67876768
+            te_asv A 0x04 ret=0 val=0x76777676
+            te_asv A 0x08 ret=0 val=0x00077777
+            te_asv A 0x0c ret=0 val=0x00052588
+        """.trimIndent()
+        val s24Ect = """
+            #GROUPS 12
+            #T MCPUCL2
+            8 0 400 3207 960 400
+            #T MG3D
+            8 0 80 1109 80 80
+            #T VCPUCL2
+            8 3110 2496 1152 672 1150000 1012500 712500 637500
+            #T VG3D
+            8 1095 806 456 252 887500 750000 643750 575000
+        """.trimIndent()
+        val te = SiliconMath.parseTeAsv(rawAsv)
+        val ect = SiliconMath.parseEctExtract(s24Ect, 8, e2400)
         val fv = FvmapMath.parseTeCurveTable(s24Table).points
         val boot = SiliconMath.parseBootOpp(s24Opp, cpuDirs(e2400))
-        val rep = SiliconMath.buildReport(emptyMap(), te, null, fv, emptyMap(), "", emptyList(), boot, emptyMap(), e2400)
+        val rep = SiliconMath.buildReport(emptyMap(), te, ect, fv, emptyMap(), rawAsv, emptyList(), boot, emptyMap(), e2400)
+
         assertEquals(listOf("CPUCL2", "CPUCL1H", "CPUCL1L", "CPUCL0", "G3D", "DSU", "MIF", "INT"), rep.domains.map { it.key })
-        assertEquals(8, rep.domains.first { it.key == "CPUCL2" }.group)
-        assertEquals(6, rep.domains.first { it.key == "MIF" }.group)
-        // Word 3 would be the ASV version on 2600; on 2400 the layout is unmapped and nothing is decoded.
-        assertNull(rep.asvTableVersion)
-        assertNull(rep.groupCheck)
+        assertEquals(8, rep.asvTableVersion)
+        assertEquals(37, rep.asbVersion)
+        assertEquals(12, rep.groupCount)
+        assertEquals(8 to 8, rep.groupCheck)
+        assertEquals("V* (ASV v8)", rep.referenceTable)
+        assertEquals(3207, rep.domains.first { it.key == "CPUCL2" }.maxMhz)
+        assertEquals(1109, rep.domains.first { it.key == "G3D" }.maxMhz)
+        // G3D at 1095 MHz: stock 712.5 mV vs VG3D ref 887.5 mV -> +175 mV margin!
+        val g3d = rep.domains.first { it.key == "G3D" }
+        assertEquals(4, g3d.measured.size)
+        assertEquals(175_000, g3d.anchors.first().marginUv)
+        assertTrue(rep.overallMarginMv!! > 100.0)
+        assertTrue(rep.otherGroups.any { it.first == "NPU0" && it.second == 6 })
         listOf("CPUCL2", "CPUCL1H", "CPUCL1L", "CPUCL0", "G3D").forEach { k ->
             assertEquals(k, FvTrust.CLEAN, rep.domains.first { it.key == k }.check?.trust)
         }
-        assertEquals("CL3 G8 · G3D G8 · MIF G6", SiliconMath.compactSummary(te.groups.entries.joinToString("\n") { "G ${it.key} ${it.value}" }, e2400))
+        assertEquals("ASV v8 · CL3 G8 · G3D G8 · MIF G6", SiliconMath.compactSummary(rawAsv, e2400))
+        // Exynos 2400 version 0 promotes to version 3 (asv_s5e9945.h).
+        assertEquals(3, SiliconMath.decodeHeader(0x00052500L, AsvLayout.EXYNOS_2400).tableVersion)
+    }
+
+    @Test
+    fun exynos1580DecodesBasePlusModifyAsvGroups() {
+        // Construct A0..A3 per asv_s5e8855.h: base group + modify_group nibbles.
+        // A0: big=5(0), mid=4(1), lit=3(2), g3d=6(3), mif=5(4), int=4(5), cam=3(6), npu=2(7)
+        // A2: big_mod=1, mid_mod=2, lit_mod=0, g3d_mod=1, mif_mod=0, int_mod=1, cam_mod=0, npu_mod=1
+        // A1: cp_cpu=3(0), cp=4(1), dsu=5(2), sci=6(3), sci_mod=1(4), dsu_mod=2(5), cp_mod=0(6), cp_cpu_mod=1(7)
+        // A3: version=5, asb=12 (0x0c), asvg=2
+        val rawAsv = """
+            te_asv G CPUCL2 6
+            te_asv G CPUCL1 6
+            te_asv G CPUCL0 3
+            te_asv G G3D 7
+            te_asv G MIF 5
+            te_asv G INT 5
+            te_asv G DSU 7
+            te_asv A 0x00 ret=0 val=0x23456345
+            te_asv A 0x04 ret=0 val=0x10216543
+            te_asv A 0x08 ret=0 val=0x10101021
+            te_asv A 0x0c ret=0 val=0x00020c05
+        """.trimIndent()
+        val te = SiliconMath.parseTeAsv(rawAsv)
+        val otp = SiliconMath.decodeOtpGroups(te.words, AsvLayout.EXYNOS_1580)
+        assertEquals(6, otp["CPUCL2"])
+        assertEquals(6, otp["CPUCL1"])
+        assertEquals(3, otp["CPUCL0"])
+        assertEquals(7, otp["G3D"])
+        assertEquals(5, otp["MIF"])
+        assertEquals(5, otp["INT"])
+        assertEquals(7, otp["DSU"])
+        assertEquals(7, otp["INTSCI"])
+        assertEquals(4, otp["CP_CPU"])
+        assertEquals(4, otp["CP"])
+        assertEquals(3, otp["NPU"])
+        val fv = FvmapMath.parseTeCurveTable(a56Table).points
+        val boot = SiliconMath.parseBootOpp(a56Opp, cpuDirs(e1580))
+        val rep = SiliconMath.buildReport(emptyMap(), te, null, fv, emptyMap(), rawAsv, emptyList(), boot, emptyMap(), e1580)
+        assertEquals(5, rep.asvTableVersion)
+        assertEquals(12, rep.asbVersion)
+        assertEquals(7 to 7, rep.groupCheck)
+        assertEquals("ASV v5 · CL2 G6 · G3D G7 · MIF G5", SiliconMath.compactSummary(rawAsv, e1580))
+    }
+
+    @Test
+    fun exynos1580SiliconReportMatchesRealA56HardwareDump() {
+        // Real SM-A566E (Exynos 1580) te_asv OTP + ECT V*/M* tables (ASV v4).
+        val rawAsv = """
+            te_asv G MIF 6
+            te_asv G INT 6
+            te_asv G CPUCL0 7
+            te_asv G CPUCL1 7
+            te_asv G CPUCL2 8
+            te_asv G DSU 7
+            te_asv G G3D 7
+            te_asv A 0x00 ret=0 val=0x66667778
+            te_asv A 0x04 ret=0 val=0x00006766
+            te_asv A 0x08 ret=0 val=0x00000000
+            te_asv A 0x0c ret=0 val=0x00000d84
+        """.trimIndent()
+        val a56Ect = """
+            #GROUPS 12
+            #T MCPUCL2
+            4 0 720 2910 1056 720
+            #T MG3D
+            4 0 450 1300 450 450
+            #T VCPUCL0
+            4 1950 1700 1000 350 1075000 862500 693750 625000
+            #T VCPUCL1
+            4 2600 2400 1350 547 1143750 1043750 731250 631250
+            #T VCPUCL2
+            4 2910 2450 1350 720 1150000 1018750 731250 631250
+            #T VG3D
+            4 1300 1025 750 450 893750 750000 650000 562500
+            #T VDSU
+            4 1800 1500 864 270 1056250 862500 700000 625000
+        """.trimIndent()
+        val te = SiliconMath.parseTeAsv(rawAsv)
+        val ect = SiliconMath.parseEctExtract(a56Ect, 4, e1580)
+        val fv = FvmapMath.parseTeCurveTable(a56Table).points
+        val boot = SiliconMath.parseBootOpp(a56Opp, cpuDirs(e1580))
+        val rep = SiliconMath.buildReport(emptyMap(), te, ect, fv, emptyMap(), rawAsv, emptyList(), boot, emptyMap(), e1580)
+
+        assertEquals(4, rep.asvTableVersion)
+        assertEquals(13, rep.asbVersion)
+        assertEquals(7 to 7, rep.groupCheck)
+        assertEquals("V* (ASV v4)", rep.referenceTable)
+        assertEquals(4, rep.measuredDomains.size)
+        assertEquals(75.0, rep.domains.first { it.key == "G3D" }.meanMarginMv!!, 0.05)
+        assertEquals(139.0625, rep.domains.first { it.key == "CPUCL2" }.meanMarginMv!!, 0.05)
+        assertEquals(202.083, rep.domains.first { it.key == "CPUCL1" }.meanMarginMv!!, 0.05)
+        assertEquals(168.75, rep.domains.first { it.key == "CPUCL0" }.meanMarginMv!!, 0.05)
+        assertEquals(146.22, rep.overallMarginMv!!, 0.1)
+        // DSU has ECT VDSU anchors (unexposed voltage); MIF/INT have no V* ECT reference table.
+        assertEquals(4, rep.domains.first { it.key == "DSU" }.anchors.size)
+        assertTrue(rep.domains.first { it.key == "MIF" }.anchors.isEmpty())
     }
 
     @Test
@@ -233,14 +367,18 @@ class ChipProfileTest {
         assertTrue(e2600.gpuTimeScript().contains("echo \"GS "))
         assertTrue(e2400.gpuTimeScript().contains("/sys/class/devfreq/22200000.sgpu/interface/time_in_state"))
         assertTrue(e2400.gpuTimeScript().contains("echo \"GM "))
+        assertTrue(e2400.gpuTimeScript().contains("/sys/kernel/gpu/gpu_busy"))
+        assertTrue(e2400.gpuTimeScript().contains("echo \"GU "))
         // On A56 gpu_clock_stats is sgpu's time_in_state already in us (sgpu_devfreq_time_in_state_show).
         assertTrue(ChipProfiles.EXYNOS_1580.gpuTimeScript().contains("/sys/kernel/gpu/gpu_clock_stats"))
         ChipProfiles.ALL.forEach { ProbePolicy.assertSafeCommand(it.gpuTimeScript()) }
-        // sgpu time_in_state in ms converts to us; gpu_clock_stats is already in us.
-        val c = PowerMath.parseCounters("WALL=100.000000\nGM 545000 1234\nGM 252000 7\n")!!
+        // sgpu time_in_state in ms converts to us; gpu_clock_stats is already in us; GU captures active util %.
+        val c = PowerMath.parseCounters("WALL=100.000000\nGM 545000 1234\nGM 252000 7\nGU 35\n")!!
         assertEquals(mapOf(545000 to 1_234_000L, 252000 to 7_000L), c.gpuTimeUs)
+        assertEquals(35, c.gpuBusyPct)
         val s = PowerMath.parseCounters("WALL=100.000000\nGS 980000 555\n")!!
         assertEquals(mapOf(980000 to 555L), s.gpuTimeUs)
+        assertNull(s.gpuBusyPct)
     }
 
     @Test
@@ -276,6 +414,9 @@ class ChipProfileTest {
         assertTrue(s24.contains("echo 1095000 > \$DF/max_freq"))
         listOf(old, s24).forEach {
             assertFalse(it.contains('§'))
+            assertFalse(it.contains("\\b"))
+            assertTrue(it.contains("insmod \$D/te_curve.ko || exit 1"))
+            assertTrue(it.contains("!/^#/"))
             ProbePolicy.assertSafeCommand(it)
         }
     }

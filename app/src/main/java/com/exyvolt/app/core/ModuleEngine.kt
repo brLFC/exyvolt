@@ -153,18 +153,29 @@ class ModuleEngine(
             }
 
             val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            val shoff = bb.getLong(40).toInt()
+            val shoffLong = bb.getLong(40)
             val shentsize = bb.getShort(58).toInt() and 0xFFFF
             val shnum = bb.getShort(60).toInt() and 0xFFFF
             val shstrndx = bb.getShort(62).toInt() and 0xFFFF
+            require(shentsize >= 64 && shnum > 0 && shstrndx < shnum && shoffLong >= 0 && shoffLong + shnum.toLong() * shentsize <= bytes.size) {
+                "Tabela de seções ELF inválida ou truncada."
+            }
+            val shoff = shoffLong.toInt()
 
             val shstrEnt = shoff + shstrndx * shentsize
-            val shstrOff = bb.getLong(shstrEnt + 24).toInt()
-            val shstrSize = bb.getLong(shstrEnt + 32).toInt()
+            val shstrOffLong = bb.getLong(shstrEnt + 24)
+            val shstrSizeLong = bb.getLong(shstrEnt + 32)
+            require(shstrOffLong >= 0 && shstrSizeLong >= 0 && shstrOffLong + shstrSizeLong <= bytes.size) {
+                "Seção .shstrtab inválida ou truncada."
+            }
+            val shstrOff = shstrOffLong.toInt()
+            val shstrSize = shstrSizeLong.toInt()
 
             fun readCString(buf: ByteArray, start: Int, limit: Int): String {
+                val safeLimit = minOf(limit, buf.size)
+                if (start < 0 || start >= safeLimit) return ""
                 var end = start
-                while (end < limit && buf[end] != 0.toByte()) end++
+                while (end < safeLimit && buf[end] != 0.toByte()) end++
                 return String(buf, start, end - start, Charsets.US_ASCII)
             }
 
@@ -212,8 +223,8 @@ class ModuleEngine(
             var vermagic = ""
             var vermagicOff = -1
             var vermagicSlot = 0
-            var pos = modinfo.offset
-            val modinfoEnd = modinfo.offset + modinfo.size
+            var pos = modinfo.offset.coerceAtLeast(0)
+            val modinfoEnd = minOf(modinfo.offset + modinfo.size, bytes.size)
             while (pos < modinfoEnd) {
                 if (bytes[pos] == 0.toByte()) {
                     pos++
@@ -236,10 +247,11 @@ class ModuleEngine(
             val thisModSize = sections[".gnu.linkonce.this_module"]?.size ?: 0
             val vers = sections["__versions"]
             val symbols = linkedMapOf<String, Long>()
-            if (vers != null) {
+            if (vers != null && vers.offset >= 0) {
                 val count = vers.size / 64
                 for (i in 0 until count) {
                     val base = vers.offset + i * 64
+                    if (base + 64 > bytes.size) break
                     val crc = bb.getLong(base)
                     val sym = readCString(bytes, base + 8, base + 64)
                     if (sym.isNotBlank()) symbols[sym] = crc
@@ -428,10 +440,6 @@ class ModuleEngine(
      * 3) For remaining symbols, device-side grep locates only the modules referencing those names.
      *    Vendor ramdisk modules (ESCA, CAL) are absent post-boot; their symbols are verified at insmod.
      */
-    suspend fun inspectDeviceKernelAbi(forceRefresh: Boolean = false): KernelAbiSnapshot = withContext(Dispatchers.IO) {
-        lock.withLock { inspectAbiLocked(forceRefresh) }
-    }
-
     private suspend fun inspectAbiLocked(forceRefresh: Boolean): KernelAbiSnapshot {
         if (!forceRefresh) cachedAbi?.let { return it }
 
@@ -637,7 +645,7 @@ class ModuleEngine(
                     val results = choice.set.modules.map { mod ->
                         val syms = runCatching { parseElfModule(File(bundledDir, "$mod.ko").readBytes()).symbols.keys }
                             .getOrDefault(emptySet())
-                        runCatching { resolveLocked(mod, preloadedAbi = abi) }.fold(
+                        runSuspendCatching { resolveLocked(mod, preloadedAbi = abi) }.fold(
                             onSuccess = {
                                 ModuleAdaptResult(mod, ready = true, deviceCrcs = syms.count { it in abi.harvestedCrcs }, symbols = syms.size)
                             },

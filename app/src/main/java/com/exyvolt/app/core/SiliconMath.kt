@@ -133,19 +133,23 @@ object SiliconMath {
     val DISPLAY_DOMAINS: List<Pair<String, String>> get() = displayDomains(ChipProfiles.current)
 
     /** ECT M<domain> tables: per-domain frequency ceiling by ASV version. */
-    val MINMAX_TABLES: List<String> get() = DISPLAY_DOMAINS.map { "M" + it.first }
+    fun minMaxTables(profile: ChipProfile = ChipProfiles.current): List<String> =
+        displayDomains(profile).map { "M" + it.first }
+
+    /** ECT V<domain> tables: per-domain 4-anchor reference voltages by ASV version (2400/1580). */
+    fun voltRefTables(profile: ChipProfile = ChipProfiles.current): List<String> =
+        displayDomains(profile).map { "V" + it.first }
+
+    val MINMAX_TABLES: List<String> get() = minMaxTables(ChipProfiles.current)
 
     private val OTHER_GROUP_LABELS = linkedMapOf(
-        "NPU0" to "NPU0", "NPU1" to "NPU1", "INTSCI" to "SCI", "MFC" to "Vídeo", "MM1" to "Áudio/VPS",
-        "CAM" to "Câmera", "DISP" to "Tela", "ICPU" to "ICPU"
+        "NPU0" to "NPU0", "NPU1" to "NPU1", "NPU" to "NPU", "INTSCI" to "SCI",
+        "MFC" to "Vídeo", "MM1" to "Áudio/VPS", "AUD" to "Áudio", "DSP" to "DSP",
+        "CAM" to "Câmera", "DISP" to "Tela", "ICPU" to "ICPU",
+        "CP" to "Modem", "CP_CPU" to "Modem CPU", "CP_MCW" to "MCW", "GNSS" to "GNSS"
     )
 
-    fun marketingName(socId: String?): String? = when (socId?.uppercase()) {
-        "S5E9965" -> "Exynos 2600"
-        "S5E9955" -> "Exynos 2500"
-        "S5E9945" -> "Exynos 2400"
-        else -> null
-    }
+    fun marketingName(socId: String?): String? = ExynosChips.name(socId)
 
     // --- te_asv (OTP fuses, read-only) ---
 
@@ -169,61 +173,137 @@ object SiliconMath {
         val ids = sortedMapOf<Int, Long>()
         raw.lineSequence().map { it.substringAfter("te_asv").trim() }.forEach { line ->
             groupRe.find(line)?.let { m ->
-                groups[m.groupValues[1]] = m.groupValues[2].toInt()
+                m.groupValues[2].toIntOrNull()?.let { groups[m.groupValues[1]] = it }
                 return@forEach
             }
             wordRe.find(line)?.let { m ->
                 // ret != 0: SMC secure read failed; value is invalid.
-                if (m.groupValues[2] == "0") words[m.groupValues[1].toInt(16) / 4] = m.groupValues[3].toLong(16)
+                if (m.groupValues[2] == "0") {
+                    val off = m.groupValues[1].toIntOrNull(16)
+                    val v = m.groupValues[3].toLongOrNull(16)
+                    if (off != null && v != null) words[off / 4] = v
+                }
                 return@forEach
             }
-            idRe.find(line)?.let { m -> ids[m.groupValues[1].toInt(16)] = m.groupValues[2].toLong(16) }
+            idRe.find(line)?.let { m ->
+                val off = m.groupValues[1].toIntOrNull(16)
+                val v = m.groupValues[2].toLongOrNull(16)
+                if (off != null && v != null) ids[off] = v
+            }
         }
         return TeAsvData(groups, words, ids)
     }
 
     data class AsvHeader(val tableVersion: Int, val asbVersion: Int, val asbG3Version: Int)
 
-    /** Word A3 of struct asv_tbl_info: ASV table version (bits 0-6), ASB (8-14), ASB-G3 (28-31). */
-    fun decodeHeader(w3: Long): AsvHeader = AsvHeader(
-        tableVersion = (w3 and 0x7f).toInt(),
-        asbVersion = ((w3 shr 8) and 0x7f).toInt(),
-        asbG3Version = ((w3 shr 28) and 0xf).toInt()
-    )
+    /**
+     * Word A3 of `struct asv_tbl_info`: ASV table version (bits 0-6), ASB (8-14), and G3/ASV-G
+     * version (bits 28-31 on 2600; bits 16-19 on 2400/1580). Exynos 2400 promotes version 0 to 3
+     * matching `asv_s5e9945.h`.
+     */
+    fun decodeHeader(w3: Long, layout: AsvLayout = AsvLayout.EXYNOS_2600): AsvHeader {
+        val rawVer = (w3 and 0x7f).toInt()
+        val ver = if (layout == AsvLayout.EXYNOS_2400 && rawVer == 0) 3 else rawVer
+        val gVer = if (layout == AsvLayout.EXYNOS_2600) ((w3 shr 28) and 0xf).toInt() else ((w3 shr 16) and 0xf).toInt()
+        return AsvHeader(
+            tableVersion = ver,
+            asbVersion = ((w3 shr 8) and 0x7f).toInt(),
+            asbG3Version = gVer
+        )
+    }
 
     private fun nibble(w: Long, i: Int): Int = ((w shr (4 * i)) and 0xf).toInt()
 
-    /** Groups decoded from A0..A2 nibbles, matching struct asv_tbl_info (asv_s5e9965.h). */
-    fun decodeOtpGroups(words: Map<Int, Long>): Map<String, Int> {
+    /**
+     * Groups decoded from A0..A2 nibbles, matching `struct asv_tbl_info` for each SoC:
+     * - 2600 (`asv_s5e9965.h`): direct 4-bit nibbles.
+     * - 2400 (`asv_s5e9945.h`): direct 4-bit nibbles across 21 domains.
+     * - 1580 (`asv_s5e8855.h`): base group + `*_modify_group` nibble (`asv_get_grp`).
+     */
+    fun decodeOtpGroups(words: Map<Int, Long>, layout: AsvLayout = AsvLayout.EXYNOS_2600): Map<String, Int> {
         val out = linkedMapOf<String, Int>()
-        words[0]?.let { a0 ->
-            out["CPUCL3"] = nibble(a0, 0)
-            out["CPUCL2"] = nibble(a0, 1)
-            out["CPUCL0"] = nibble(a0, 2) // midlf1
-            out["CPUCL1"] = nibble(a0, 3) // midlf0
-            out["DSU"] = nibble(a0, 4)
-            out["G3D"] = nibble(a0, 5)
-            out["NPU1"] = nibble(a0, 7)
+        when (layout) {
+            AsvLayout.EXYNOS_2600 -> {
+                words[0]?.let { a0 ->
+                    out["CPUCL3"] = nibble(a0, 0)
+                    out["CPUCL2"] = nibble(a0, 1)
+                    out["CPUCL0"] = nibble(a0, 2) // midlf1
+                    out["CPUCL1"] = nibble(a0, 3) // midlf0
+                    out["DSU"] = nibble(a0, 4)
+                    out["G3D"] = nibble(a0, 5)
+                    out["NPU1"] = nibble(a0, 7)
+                }
+                words[1]?.let { a1 ->
+                    out["NPU0"] = nibble(a1, 0)
+                    out["MIF"] = nibble(a1, 1)
+                    out["INTSCI"] = nibble(a1, 2)
+                    out["INT"] = nibble(a1, 3)
+                    out["MFC"] = nibble(a1, 4)
+                    out["MM1"] = nibble(a1, 5)
+                    out["CAM"] = nibble(a1, 6)
+                    out["DISP"] = nibble(a1, 7)
+                }
+                words[2]?.let { a2 -> out["ICPU"] = nibble(a2, 0) }
+            }
+            AsvLayout.EXYNOS_2400 -> {
+                words[0]?.let { a0 ->
+                    out["CPUCL2"] = nibble(a0, 0) // bigcpu
+                    out["CPUCL1H"] = nibble(a0, 1) // midhcpu
+                    out["CPUCL1L"] = nibble(a0, 2) // midlcpu
+                    out["CPUCL0"] = nibble(a0, 3) // littlecpu
+                    out["DSU"] = nibble(a0, 4)
+                    out["G3D"] = nibble(a0, 5)
+                    out["CP_CPU"] = nibble(a0, 6)
+                    out["CP"] = nibble(a0, 7)
+                }
+                words[1]?.let { a1 ->
+                    out["NPU0"] = nibble(a1, 0)
+                    out["NPU1"] = nibble(a1, 1)
+                    out["MIF"] = nibble(a1, 2)
+                    out["INT"] = nibble(a1, 3)
+                    out["INTSCI"] = nibble(a1, 4)
+                    out["CAM"] = nibble(a1, 5)
+                    out["DSP"] = nibble(a1, 6)
+                    out["AUD"] = nibble(a1, 7)
+                }
+                words[2]?.let { a2 ->
+                    out["DISP"] = nibble(a2, 0)
+                    out["ICPU"] = nibble(a2, 1)
+                    out["CP_MCW"] = nibble(a2, 2)
+                    out["GNSS"] = nibble(a2, 3)
+                    out["ALIVE"] = nibble(a2, 4)
+                }
+            }
+            AsvLayout.EXYNOS_1580 -> {
+                val a2 = words[2] ?: 0L
+                words[0]?.let { a0 ->
+                    out["CPUCL2"] = nibble(a0, 0) + nibble(a2, 0) // bigcpu
+                    out["CPUCL1"] = nibble(a0, 1) + nibble(a2, 1) // midcpu
+                    out["CPUCL0"] = nibble(a0, 2) + nibble(a2, 2) // littlecpu
+                    out["G3D"] = nibble(a0, 3) + nibble(a2, 3)
+                    out["MIF"] = nibble(a0, 4) + nibble(a2, 4)
+                    out["INT"] = nibble(a0, 5) + nibble(a2, 5)
+                    out["CAM"] = nibble(a0, 6) + nibble(a2, 6)
+                    out["NPU"] = nibble(a0, 7) + nibble(a2, 7)
+                }
+                words[1]?.let { a1 ->
+                    out["CP_CPU"] = nibble(a1, 0) + nibble(a1, 7)
+                    out["CP"] = nibble(a1, 1) + nibble(a1, 6)
+                    out["DSU"] = nibble(a1, 2) + nibble(a1, 5)
+                    out["INTSCI"] = nibble(a1, 3) + nibble(a1, 4)
+                }
+            }
+            AsvLayout.NONE -> Unit
         }
-        words[1]?.let { a1 ->
-            out["NPU0"] = nibble(a1, 0)
-            out["MIF"] = nibble(a1, 1)
-            out["INTSCI"] = nibble(a1, 2)
-            out["INT"] = nibble(a1, 3)
-            out["MFC"] = nibble(a1, 4)
-            out["MM1"] = nibble(a1, 5)
-            out["CAM"] = nibble(a1, 6)
-            out["DISP"] = nibble(a1, 7)
-        }
-        words[2]?.let { a2 -> out["ICPU"] = nibble(a2, 0) }
         return out
     }
 
     /**
-     * Fused anchor voltages (uV) across the 8 anchors, highest frequency to lowest:
+     * Fused anchor voltages (uV) across the 8 anchors, highest frequency to lowest (Exynos 2600):
      * CPUCL3 in A4/A5 and CPUCL2 in A6/A7, one byte per anchor in 6.25 mV steps.
      */
-    fun decodeFusedOtp(words: Map<Int, Long>): Map<String, List<Int>> {
+    fun decodeFusedOtp(words: Map<Int, Long>, layout: AsvLayout = AsvLayout.EXYNOS_2600): Map<String, List<Int>> {
+        if (layout != AsvLayout.EXYNOS_2600) return emptyMap()
         fun bytes(w: Long) = (0 until 4).map { ((w shr (8 * it)) and 0xff).toInt() * HardwareSpec.STEP_UV }
         val out = linkedMapOf<String, List<Int>>()
         val a4 = words[4]
@@ -243,15 +323,21 @@ object SiliconMath {
         val groupCount: Int?,
         val g3Table: String,
         val g3Rows: List<G3Row>,
-        val maxMhz: Map<String, Int>
-    )
+        val maxMhz: Map<String, Int>,
+        /** Per-domain 4-anchor reference voltages from ECT V<domain> tables (Exynos 2400 / 1580). */
+        val domainAnchors: Map<String, Pair<List<Int>, List<Int>>> = emptyMap()
+    ) {
+        val hasAnchors: Boolean get() = g3Rows.isNotEmpty() || domainAnchors.isNotEmpty()
+        val hasAnyData: Boolean get() = groupCount != null || hasAnchors || maxMhz.isNotEmpty()
+    }
 
     /**
      * Parses extraction script output: "#GROUPS n", "#T <table>", and numeric rows per table.
-     * G3_ASVG_<version>: domain ID, 8 frequencies (MHz), 8 reference voltages (uV).
-     * M<domain>: ASV version, table, min, max, boot, resume (MHz).
+     * - G3_ASVG_<version>: domain ID, 8 frequencies (MHz), 8 reference voltages (uV) (Exynos 2600).
+     * - V<domain>: ASV version, 4 frequencies (MHz), 4 reference voltages (uV) (Exynos 2400/1580).
+     * - M<domain>: ASV version, table, min, max, boot, resume (MHz).
      */
-    fun parseEctExtract(text: String, version: Int): EctSilicon {
+    fun parseEctExtract(text: String, version: Int, profile: ChipProfile = ChipProfiles.current): EctSilicon {
         var groups: Int? = null
         var current: String? = null
         val tables = linkedMapOf<String, MutableList<List<Long>>>()
@@ -275,12 +361,23 @@ object SiliconMath {
         val g3Rows = tables[g3Name].orEmpty().filter { it.size >= 17 }.map { r ->
             G3Row(r[0].toInt(), r.subList(1, 9).map { it.toInt() }, r.subList(9, 17).map { it.toInt() })
         }
+        val shown = displayDomains(profile)
+        val domainAnchors = linkedMapOf<String, Pair<List<Int>, List<Int>>>()
+        shown.forEach { (key, _) ->
+            val row = tables["V$key"].orEmpty().firstOrNull { it.size >= 9 && it[0] == version.toLong() }
+            if (row != null) {
+                val freqs = row.subList(1, 5).map { it.toInt() }
+                val volts = row.subList(5, 9).map { it.toInt() }
+                if (freqs.any { it > 0 } && volts.any { it > 0 }) domainAnchors[key] = freqs to volts
+            }
+        }
         val maxMhz = linkedMapOf<String, Int>()
-        DISPLAY_DOMAINS.forEach { (key, _) ->
+        shown.forEach { (key, _) ->
             val row = tables["M$key"].orEmpty().firstOrNull { it.size >= 4 && it[0] == version.toLong() }
             row?.get(3)?.toInt()?.takeIf { it in 1..100_000 }?.let { maxMhz[key] = it }
         }
-        return EctSilicon(groups, g3Name, g3Rows, maxMhz)
+        val refName = if (g3Rows.isEmpty() && domainAnchors.isNotEmpty()) "V* (ASV v$version)" else g3Name
+        return EctSilicon(groups, refName, g3Rows, maxMhz, domainAnchors)
     }
 
     // --- Boot OPP reference (debugfs/opp) and fvmap verification ---
@@ -379,27 +476,28 @@ object SiliconMath {
         snapshot: Map<String, Map<Int, Int>> = emptyMap(),
         profile: ChipProfile = ChipProfiles.current
     ): SiliconReport {
-        // Decoders follow Exynos 2600 struct asv_tbl_info; running them on other chips yields garbage.
+        val layout = profile.asvLayout
         val decode = profile.siliconDecode
-        val header = if (decode) te.words[3]?.let(::decodeHeader) else null
-        val otpGroups = if (decode) decodeOtpGroups(te.words) else emptyMap()
-        val fused = if (decode) decodeFusedOtp(te.words) else emptyMap()
+        val header = if (decode) te.words[3]?.let { decodeHeader(it, layout) } else null
+        val otpGroups = if (decode) decodeOtpGroups(te.words, layout) else emptyMap()
+        val fused = if (decode) decodeFusedOtp(te.words, layout) else emptyMap()
         val checks = mutableListOf<FvCheck>()
         val cleanStock = linkedMapOf<String, Map<Int, Int>>()
         var gpuStock: Map<Int, Int>? = null
         val shown = displayDomains(profile)
 
         val domains = shown.map { (key, label) ->
-            val row = ect?.g3Rows?.firstOrNull { it.domainId == ACPM_DOMAIN_ID[key] }
+            val refPair = ect?.g3Rows?.firstOrNull { it.domainId == ACPM_DOMAIN_ID[key] }?.let { it.freqsMhz to it.voltsUv }
+                ?: ect?.domainAnchors?.get(key)
             val fvDom = fvmap.filter { it.domain == key }
-            val otp = fused[key]?.takeIf { row != null && it.size == row.freqsMhz.size }
+            val otp = fused[key]?.takeIf { refPair != null && it.size == refPair.first.size }
             val bootRef = boot[key]
 
             val check = if (fvDom.isEmpty()) null else when {
                 bootRef != null -> checkAgainstBoot(key, fvDom, bootRef)
                 key == "G3D" && gpuTableUvByKhz.isNotEmpty() ->
                     checkAgainstBoot(key, fvDom, gpuTableUvByKhz.entries.sortedBy { it.key }.map { it.key to it.value })
-                otp != null && row != null -> checkAboveFuses(key, fvDom, row.freqsMhz.mapIndexed { i, mhz -> mhz * 1000 to otp[i] })
+                otp != null && refPair != null -> checkAboveFuses(key, fvDom, refPair.first.mapIndexed { i, mhz -> mhz * 1000 to otp[i] })
                 else -> FvCheck(key, FvTrust.UNVERIFIED)
             }
             check?.let { checks += it }
@@ -419,10 +517,10 @@ object SiliconMath {
             val bootExact = bootRef?.toMap()
             var fromBoot = 0
             var fromFuse = 0
-            val anchors = row?.let { r ->
-                r.freqsMhz.indices.mapNotNull { i ->
-                    val mhz = r.freqsMhz[i]
-                    val ref = r.voltsUv[i]
+            val anchors = refPair?.let { (freqsMhz, voltsUv) ->
+                freqsMhz.indices.mapNotNull { i ->
+                    val mhz = freqsMhz[i]
+                    val ref = voltsUv[i]
                     if (mhz <= 0 || ref <= 0) return@mapNotNull null
                     val khz = mhz * 1000
                     // Stock sources by priority: verified table, exact boot OPP point, fuse, dvfs_table.
@@ -475,7 +573,7 @@ object SiliconMath {
             otherGroups = OTHER_GROUP_LABELS.mapNotNull { (k, label) -> otpGroups[k]?.let { label to it } },
             groupCheck = compared.takeIf { it.isNotEmpty() }?.let { c -> c.count { it } to c.size },
             gpuTableDeltasUv = gpuDeltas,
-            referenceTable = ect?.takeIf { it.g3Rows.isNotEmpty() }?.g3Table,
+            referenceTable = ect?.takeIf { it.hasAnchors }?.g3Table,
             notes = notes,
             rawAsv = rawAsv,
             uvChecks = checks.filter { it.trust == FvTrust.SHIFTED || it.trust == FvTrust.ALTERED },
@@ -485,22 +583,28 @@ object SiliconMath {
 
     /** "CL0–CL3" / "CL1, G3D": compact domain names for single-line notices. */
     fun shortDomains(keys: List<String>): String {
-        val short = keys.map { it.removePrefix("CPU") }
-        val cl = short.filter { it.startsWith("CL") }.mapNotNull { it.removePrefix("CL").toIntOrNull() }.sorted()
+        val short = keys.map { it.removePrefix("CPU") }.distinct()
+        val cl = mutableListOf<Int>()
+        val other = mutableListOf<String>()
+        short.forEach { s ->
+            val n = if (s.startsWith("CL")) s.removePrefix("CL").toIntOrNull() else null
+            if (n != null) cl += n else other += s
+        }
+        cl.sort()
         val clText = when {
             cl.size >= 3 && cl.last() - cl.first() == cl.size - 1 -> "CL${cl.first()}–CL${cl.last()}"
             else -> cl.joinToString(", ") { "CL$it" }
         }
-        return (listOf(clText).filter { it.isNotEmpty() } + short.filterNot { it.startsWith("CL") }).joinToString(", ")
+        return (listOf(clText).filter { it.isNotEmpty() } + other).joinToString(", ")
     }
 
     /** Compact ASV summary for reports: "ASV v7 · CL3 G6 · G3D G6 · MIF G7". */
     fun compactSummary(raw: String, profile: ChipProfile = ChipProfiles.current): String {
         val te = parseTeAsv(raw)
         val decode = profile.siliconDecode
-        val groups = te.groups.ifEmpty { if (decode) decodeOtpGroups(te.words) else emptyMap() }
+        val groups = te.groups.ifEmpty { if (decode) decodeOtpGroups(te.words, profile.asvLayout) else emptyMap() }
         val parts = mutableListOf<String>()
-        if (decode) te.words[3]?.let { parts += "ASV v${decodeHeader(it).tableVersion}" }
+        if (decode) te.words[3]?.let { parts += "ASV v${decodeHeader(it, profile.asvLayout).tableVersion}" }
         // Prime maps to cl3 on 2600 (CPUCL3) and 2400 (CPUCL2), or cl2 on 1580.
         listOf(profile.prime.domainName to profile.prime.key.uppercase(), "G3D" to "G3D", "MIF" to "MIF").forEach { (k, short) ->
             groups[k]?.let { parts += "$short G$it" }

@@ -155,4 +155,22 @@ class FvmapMathTest {
         ProbePolicy.registerAppDir("/data/user/0/com.exyvolt.app/files")
         ProbePolicy.assertWritablePath("/data/user/0/com.exyvolt.app/files-evil/x")
     }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun probePolicyBlocksResetSummary() {
+        ProbePolicy.assertSafeCommand("cat /proc/reset_summary")
+    }
+
+    @Test
+    fun parseTeCurveTableSkipsMalformedLines() {
+        val raw = """
+            S ok 0 pontos gravados
+            P G3D 0 980000 750000 750000
+            P G3D bad 874000 700000 700000
+            P G3D 1 874000 700000 700000
+        """.trimIndent()
+        val parsed = FvmapMath.parseTeCurveTable(raw)
+        assertEquals(2, parsed.points.size)
+        assertEquals(listOf(0, 1), parsed.points.map { it.index })
+    }
 }

@@ -1,5 +1,6 @@
 package com.exyvolt.app.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -18,6 +19,15 @@ data class ShellResult(
     val isSuccess: Boolean get() = exitCode == 0
 }
 
+/** Like [runCatching], but always rethrows coroutine [CancellationException]. */
+internal inline fun <R> runSuspendCatching(block: () -> R): Result<R> = try {
+    Result.success(block())
+} catch (exc: CancellationException) {
+    throw exc
+} catch (exc: Throwable) {
+    Result.failure(exc)
+}
+
 /**
  * Closed-allowlist safety policy: blocks hazardous sysfs/debugfs nodes that trigger kernel panics
  * or reset kernel counters, and restricts root writes to explicitly approved prefixes.
@@ -27,7 +37,8 @@ object ProbePolicy {
         "power-rail-dbg",
         "thermal_status",
         "time_in_state_json",
-        "/sys/kernel/margin/margin"
+        "/sys/kernel/margin/margin",
+        "/proc/reset_summary"
     )
 
     /** GPU and cpufreq policies come from the active chip profile so only this SoC's nodes are allowed. */
@@ -39,7 +50,7 @@ object ProbePolicy {
             listOf(
                 "/sys/devices/platform/exynos-dsufreq/dsufreq/",
                 "/sys/class/power_supply/battery/batt_slate_mode",
-                "/data/user/0/com.sec.android.sdhms/ssrm.disable",
+                HardwareSpec.SIOP_DISABLE_FILE,
                 "${HardwareSpec.KSU_MOD_DIR}/"
             )
 
@@ -195,7 +206,13 @@ internal object RootSessions {
         outThread.start()
         errThread.start()
 
-        val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        val finished = try {
+            process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (exc: InterruptedException) {
+            process.destroyForcibly()
+            Thread.currentThread().interrupt()
+            throw exc
+        }
         if (!finished) {
             process.destroyForcibly()
             outThread.join(300)

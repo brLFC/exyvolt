@@ -11,12 +11,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -50,8 +48,14 @@ internal fun siliconHowToRead(rep: SiliconReport?): String {
     val ref = rep?.referenceTable ?: "G3_ASVG"
     val ver = rep?.asvTableVersion?.let { "v$it" } ?: "deste chip"
     val gMax = (rep?.groupCount ?: 12) - 1
-    return "Cada chip sai da fábrica com a tensão de 8 frequências gravada em fusíveis (ASV-G3). A referência é a tabela $ref " +
-        "do ECT, igual para todo chip com ASV $ver: quanto mais abaixo dela, melhor o silício. O grupo (0–$gMax) é a classe de " +
+    val intro = if (ref.startsWith("G3_ASVG")) {
+        "Cada chip sai da fábrica com a tensão de 8 frequências gravada em fusíveis (ASV-G3). A referência é a tabela $ref " +
+            "do ECT, igual para todo chip com ASV $ver: quanto mais abaixo dela, melhor o silício."
+    } else {
+        "Cada domínio é comparado em 4 frequências-âncora com a tabela $ref do ECT, igual para todo chip com ASV $ver: " +
+            "quanto mais abaixo dela a tensão de fábrica estiver, melhor o silício."
+    }
+    return "$intro O grupo (0–$gMax) é a classe de " +
         "velocidade: maior pede menos tensão e vaza mais. A tensão de fábrica só entra conferida com a tabela do boot, então um UV " +
         "aplicado antes não conta. Margem de fábrica não garante undervolt: o limite real quem mede é o Auto-Sweep."
 }
@@ -109,7 +113,7 @@ internal fun SiliconDomainRow(d: SiliconDomain, groupMax: Int) {
             val source = d.source?.takeIf { it != StockSource.FVMAP }
             Text(
                 when {
-                    pct == null -> "tensão não exposta"
+                    pct == null -> if (d.anchors.isEmpty()) "sem ref. no ECT" else "tensão não exposta"
                     source != null -> "${"%.1f".format(pct)}% · ${source.label}"
                     else -> "${"%.1f".format(pct)}% · ${d.measured.size} âncoras"
                 },
@@ -374,11 +378,12 @@ internal fun DnaReportBody(rep: SiliconDnaReport, railsAvailable: Boolean, busy:
     )
     Text(SiliconDnaEngine.dnaVerdictText(rep.verdict), fontSize = 11.sp, color = if (bad) pal.danger else pal.inkMuted)
     Spacer(Modifier.height(6.dp))
+    fun fmtOrDash(v: Double, fmt: String): String = if (v.isFinite()) fmt.format(v) else "—"
     if (rep.verdict != DnaMath.Verdict.INCONCLUSIVE && rep.verdict != DnaMath.Verdict.UNSTABLE) {
-        val pctLoad = rep.savingPctLoad?.let { " · ${"%.1f".format(it)}% da carga 3D" }.orEmpty()
-        SpecRow("Economia", "${"%.1f".format(rep.savingPctDevice)}% do aparelho$pctLoad")
+        val pctLoad = rep.savingPctLoad?.takeIf { it.isFinite() }?.let { " · ${"%.1f".format(it)}% da carga 3D" }.orEmpty()
+        SpecRow("Economia", "${fmtOrDash(rep.savingPctDevice, "%.1f")}% do aparelho$pctLoad")
     }
-    SpecRow("Consumo do aparelho", "${"%.2f".format(rep.factoryPowerMw / 1000)} → ${"%.2f".format(rep.uvPowerMw / 1000)} W")
+    SpecRow("Consumo do aparelho", "${fmtOrDash(rep.factoryPowerMw / 1000, "%.2f")} → ${fmtOrDash(rep.uvPowerMw / 1000, "%.2f")} W")
     SpecRow(
         "Quadros conferidos (UV)",
         if (rep.uvRenderErrors > 0) "${rep.uvRenderErrors} errados de ${rep.uvCheckedFrames}" else "${rep.uvCheckedFrames}, nenhum errado"
@@ -400,8 +405,8 @@ internal fun DnaReportBody(rep: SiliconDnaReport, railsAvailable: Boolean, busy:
                 SpecRow("Tensão no PMIC", rail)
             }
             rep.idlePowerMw?.let { SpecRow("Sem a carga 3D", "${"%.2f".format(it / 1000)} W") }
-            SpecRow("Energia por quadro", "${"%.2f".format(rep.factoryMjPerFrame)} → ${"%.2f".format(rep.uvMjPerFrame)} mJ")
-            SpecRow("Quadros por segundo", "${"%.0f".format(rep.factoryFps)} → ${"%.0f".format(rep.uvFps)}")
+            SpecRow("Energia por quadro", "${fmtOrDash(rep.factoryMjPerFrame, "%.2f")} → ${fmtOrDash(rep.uvMjPerFrame, "%.2f")} mJ")
+            SpecRow("Quadros por segundo", "${fmtOrDash(rep.factoryFps, "%.0f")} → ${fmtOrDash(rep.uvFps, "%.0f")}")
             SpecRow("GPU (início → fim)", "${rep.gpuTempStartC?.let { "%.1f".format(it) } ?: "—"} → ${rep.gpuTempEndC?.let { "%.1f".format(it) } ?: "—"} °C")
             SpecRow("Blocos válidos", "${rep.blocksUsed} de ${rep.blocksTotal}")
             SpecRow("Fonte", rep.source.label)

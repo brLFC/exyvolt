@@ -8,14 +8,14 @@
 # Android's mksh uses 32-bit integer math: time is tracked in microseconds from segment start
 # (fits up to ~35 min), never absolute nanoseconds.
 #
-# Output: "B <temp>", repeated "S <t0_us> <t1_us> [reg:val...] c:<uA> f:<kHz>", "E <temp>".
+# Output: "B <temp>", repeated "S <t0_us> <t1_us> [reg:val...] c:<raw> [v:<uV>] f:<kHz>", "E <temp>".
 FG='@FG@'
 B='@BAT@'
 G='@GPUFREQ@'
 T='@TEMP@'
 DUR=@DUR_US@
 t=
-[ -n "$T" ] && read -r t < "$T"
+[ -n "$T" ] && read -r t 2>/dev/null < "$T"
 echo "B $t"
 e=$EPOCHREALTIME
 s0=${e%.*}
@@ -33,14 +33,16 @@ while :; do
     done < "$FG"
   fi
   c=
+  u=
   f=
-  read -r c < "$B/current_now"
-  read -r f < "$G"
+  read -r c 2>/dev/null < "$B/current_now"
+  [ -z "$FG" ] && read -r u 2>/dev/null < "$B/voltage_now"
+  read -r f 2>/dev/null < "$G"
   e=$EPOCHREALTIME
   t1=$(( (${e%.*} - s0) * 1000000 + 10#${e#*.} - u0 ))
-  echo "S $t0 $t1$v c:$c f:$f"
+  echo "S $t0 $t1$v c:$c${u:+ v:$u} f:$f"
   [ -z "$FG" ] && sleep 0.1
 done
 t=
-[ -n "$T" ] && read -r t < "$T"
+[ -n "$T" ] && read -r t 2>/dev/null < "$T"
 echo "E $t"

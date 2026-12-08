@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -49,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.exyvolt.app.core.ChipProfile
 import com.exyvolt.app.core.ChipProfiles
 import com.exyvolt.app.core.CurvaOrigin
 import com.exyvolt.app.core.CurvaPoint
@@ -64,9 +64,6 @@ import kotlin.math.roundToInt
 /** One oscilloscope point: clock, stock voltage, and UV curve voltage (mV). */
 internal data class OscPoint(val mhz: Int, val stockMv: Double, val uvMv: Double)
 
-/** Reference G3D table for the chip (MHz -> uV), used only until the first live fvmap read. */
-internal val REFERENCE_STOCK_G3D: List<Pair<Int, Int>> get() = ChipProfiles.current.referenceG3d
-
 /**
  * Chart points. Stock = live fvmap or cached copy from the last read; UV = what the Sweep-measured curve
  * applies on this chip (same rule as te_curve: up to 20 steps). Also returns whether the data came from
@@ -75,27 +72,27 @@ internal val REFERENCE_STOCK_G3D: List<Pair<Int, Int>> get() = ChipProfiles.curr
 internal fun buildOscPoints(
     liveG3d: List<FvPoint>,
     factoryG3d: List<FvPoint>,
-    curva: List<CurvaPoint>
+    curva: List<CurvaPoint>,
+    profile: ChipProfile = ChipProfiles.current
 ): Pair<List<OscPoint>, Boolean> {
     // Without a Sweep-measured curve, the UV line coincides with stock (the app ships no preset curve).
-    val curve = curva
-    val factory = liveG3d.takeIf { it.size >= 14 } ?: factoryG3d.takeIf { it.size >= 14 }
+    val factory = liveG3d.takeIf { it.size >= profile.gpuLevels } ?: factoryG3d.takeIf { it.size >= profile.gpuLevels }
     if (factory != null) {
-        val targetByIdx = curve.associateBy { it.index }
-        val pts = factory.filter { it.rateKhz >= 226_000 }.sortedBy { it.rateKhz }.map { p ->
+        val targetByIdx = curva.associateBy { it.index }
+        val pts = factory.filter { it.rateKhz >= profile.gpuMinKhz }.sortedBy { it.rateKhz }.map { p ->
             val target = targetByIdx[p.index]?.targetUv ?: p.origUv
             val uv = if (target < p.origUv) {
                 val drop = ((p.origUv - target) / HardwareSpec.STEP_UV).coerceAtMost(HardwareSpec.MAX_GPU_DROP_STEPS)
-                p.origUv - drop * HardwareSpec.STEP_UV
+                (p.origUv - drop * HardwareSpec.STEP_UV).coerceAtLeast(HardwareSpec.FLOOR_UV)
             } else {
                 p.origUv
             }
             OscPoint(p.rateKhz / 1000, p.origUv / 1000.0, uv / 1000.0)
         }
-        return pts to true
+        if (pts.size >= 2) return pts to true
     }
-    val targetByMhz = curve.associateBy { it.mhz }
-    val pts = REFERENCE_STOCK_G3D.map { (mhz, stockUv) ->
+    val targetByMhz = curva.associateBy { it.mhz }
+    val pts = profile.referenceG3d.map { (mhz, stockUv) ->
         val target = targetByMhz[mhz]?.targetUv ?: stockUv
         OscPoint(mhz, stockUv / 1000.0, minOf(target, stockUv) / 1000.0)
     }
