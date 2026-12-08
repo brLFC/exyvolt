@@ -36,14 +36,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.exyvolt.app.R
 import com.exyvolt.app.core.ChipProfiles
 import com.exyvolt.app.core.PowerMath
-import com.exyvolt.app.core.SiliconDnaEngine
 import com.exyvolt.app.ui.theme.LocalExyPalette
 
 private fun degText(c: Double?): String = c?.let { "%.0f °C".format(it) } ?: "—"
@@ -65,9 +66,9 @@ internal fun InstrumentDashboard(state: KernelUiState, vm: KernelViewModel) {
         if (rows.isEmpty()) {
             item {
                 FrostedSurface(modifier = Modifier.fillMaxWidth(), onClick = vm::toggleDashEdit) {
-                    Text("PAINEL VAZIO", style = CardTitleStyle, color = pal.accent2)
+                    Text(stringResource(R.string.dash_empty_title), style = CardTitleStyle, color = pal.accent2)
                     Spacer(Modifier.height(4.dp))
-                    Text("Toque aqui (ou no lápis) para escolher os cartões.", fontSize = 12.sp, color = pal.inkMuted)
+                    Text(stringResource(R.string.dash_empty_body), fontSize = 12.sp, color = pal.inkMuted)
                 }
             }
         }
@@ -98,7 +99,7 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
         DashCard.CPU_PRIME -> {
             val prime = t?.clusters?.lastOrNull()
             FrostedMetricCell(
-                "PRIME",
+                stringResource(R.string.dash_header_prime),
                 prime?.curKhz?.toIntOrNull()?.let { "${it / 1000} MHz" } ?: "—",
                 t?.thermalsC?.get(ChipProfiles.current.prime.thermalZone)?.let { "%.1f °C".format(it) } ?: "—",
                 pal.accent2,
@@ -107,17 +108,17 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
         }
 
         DashCard.POWER -> FrostedMetricCell(
-            "ENERGIA",
+            stringResource(R.string.dash_header_power),
             t?.batteryPowerW?.let { "%.2f W".format(it) } ?: "—",
-            "${t?.batteryPct ?: "-"}% · ${batteryStatusPt(t?.batteryStatus)}",
+            "${t?.batteryPct ?: "-"}% · ${batteryStatusUi(t?.batteryStatus)}",
             pal.accent,
             modifier
         ) { vm.openDiag(DiagSubTab.POWER) }
 
         DashCard.SIOP -> FrostedSurface(modifier = modifier, cornerRadius = 18.dp) {
-            Text("TÉRMICO · CARGA", style = CardTitleStyle, color = pal.accent2)
-            SwitchLine(if (state.siopPending) "SIOP · pendente" else "SIOP", t?.siopDisabled != true, hw) { vm.setSiopEnabled(it) }
-            SwitchLine("Pausar carga", t?.batterySlateMode == true, hw) { vm.setBatterySlateMode(it) }
+            Text(stringResource(R.string.dash_header_thermal_charge), style = CardTitleStyle, color = pal.accent2)
+            SwitchLine(if (state.siopPending) stringResource(R.string.dash_siop_pending) else "SIOP", t?.siopDisabled != true, hw) { vm.setSiopEnabled(it) }
+            SwitchLine(stringResource(R.string.dash_pause_charge), t?.batterySlateMode == true, hw) { vm.setBatterySlateMode(it) }
         }
 
         DashCard.CURVE_STATUS -> {
@@ -138,9 +139,9 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
         DashCard.TEMPS -> {
             val th = t?.thermalsC.orEmpty()
             MiniStatCard(
-                "TEMPERATURAS",
+                stringResource(R.string.dash_header_temps),
                 pal.warn,
-                listOf("Prime" to degText(th[ChipProfiles.current.prime.thermalZone]), "GPU" to degText(th["G3D"]), "Bateria" to degText(th["battery"])),
+                listOf("Prime" to degText(th[ChipProfiles.current.prime.thermalZone]), "GPU" to degText(th["G3D"]), stringResource(R.string.dash_label_battery) to degText(th["battery"])),
                 modifier
             ) { vm.openDiag(DiagSubTab.POWER) }
         }
@@ -148,41 +149,41 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
         DashCard.BATTERY -> {
             val b = state.battery
             MiniStatCard(
-                "BATERIA",
+                stringResource(R.string.dash_header_battery),
                 pal.accent,
                 listOf(
-                    "Carga" to ((b?.levelPct ?: t?.batteryPct?.toIntOrNull())?.let { "$it%" } ?: "—"),
-                    "Temp." to degText(b?.tempC ?: t?.thermalsC?.get("battery")),
-                    "Corrente" to (b?.currentNowMa?.let { "${kotlin.math.abs(it)} mA" } ?: batteryStatusPt(t?.batteryStatus))
+                    stringResource(R.string.dash_label_charge) to ((b?.levelPct ?: t?.batteryPct?.toIntOrNull())?.let { "$it%" } ?: "—"),
+                    stringResource(R.string.dash_label_temp_short) to degText(b?.tempC ?: t?.thermalsC?.get("battery")),
+                    stringResource(R.string.dash_label_current) to (b?.currentNowMa?.let { "${kotlin.math.abs(it)} mA" } ?: batteryStatusUi(t?.batteryStatus))
                 ),
                 modifier
             ) { vm.openDiag(DiagSubTab.POWER) }
         }
 
         DashCard.GPU -> MiniStatCard(
-            "GPU",
+            stringResource(R.string.dash_header_gpu),
             pal.accent2,
             listOf(
-                "Clock" to (t?.gpuEffectiveMhz ?: "—"),
-                "Faixa" to "${khzToMhzLabel(t?.gpuMinKhz)}..${khzToMhzLabel(t?.gpuMaxKhz)}",
-                "Gov." to (state.gpuGov?.subGovernor ?: "sgpu")
+                stringResource(R.string.dash_label_clock) to (t?.gpuEffectiveMhz ?: "—"),
+                stringResource(R.string.dash_label_range) to "${khzToMhzLabel(t?.gpuMinKhz)}..${khzToMhzLabel(t?.gpuMaxKhz)}",
+                stringResource(R.string.dash_label_gov_short) to (state.gpuGov?.subGovernor ?: "sgpu")
             ),
             modifier
         ) { vm.openClockDomain("G3D") }
 
         DashCard.MEMORY -> MiniStatCard(
-            "MEMÓRIA · CACHE",
+            stringResource(R.string.dash_header_memory),
             pal.accent,
             listOf(
                 "MIF" to "${khzToMhzLabel(t?.mifCur)} MHz",
                 "DSU" to "${khzToMhzLabel(t?.dsuCur)} MHz",
-                "Temp. MIF" to degText(t?.thermalsC?.get("MIF"))
+                stringResource(R.string.dash_label_mif_temp) to degText(t?.thermalsC?.get("MIF"))
             ),
             modifier
         ) { vm.selectTab(MainTab.SYSTEM) }
 
         DashCard.CPU_CLUSTERS -> FrostedSurface(modifier = modifier, cornerRadius = 18.dp) {
-            Text("CLUSTERS", style = CardTitleStyle, color = pal.accent2)
+            Text(stringResource(R.string.dash_header_clusters), style = CardTitleStyle, color = pal.accent2)
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val clusters = t?.clusters.orEmpty()
@@ -208,9 +209,10 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
         DashCard.SILICON -> {
             val rep = state.silicon
             FrostedMetricCell(
-                "SILÍCIO",
+                stringResource(R.string.dash_header_silicon),
                 rep?.overallMarginMv?.let { marginMvText(it) } ?: "—",
-                rep?.let { r -> "${r.measuredDomains.size} domínios" + (r.asvTableVersion?.let { " · ASV v$it" } ?: "") } ?: "toque para ler",
+                rep?.let { r -> stringResource(R.string.dash_silicon_domains, r.measuredDomains.size) + (r.asvTableVersion?.let { " · ASV v$it" } ?: "") }
+                    ?: stringResource(R.string.dash_silicon_tap_read),
                 pal.accent2,
                 modifier
             ) { vm.openDiag(DiagSubTab.SILICON) }
@@ -219,9 +221,10 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
         DashCard.DNA -> {
             val rep = state.dna.report
             FrostedMetricCell(
-                "SILICON DNA",
-                rep?.let { SiliconDnaEngine.dnaHeadline(it) } ?: "—",
-                rep?.let { "${it.lockMhz} MHz · ${it.blocksUsed}/${it.blocksTotal} blocos" } ?: "meça no Sweep",
+                stringResource(R.string.dash_header_dna),
+                rep?.let { dnaHeadlineUi(it) } ?: "—",
+                rep?.let { stringResource(R.string.dash_dna_blocks, it.lockMhz, it.blocksUsed, it.blocksTotal) }
+                    ?: stringResource(R.string.dash_dna_measure_hint),
                 pal.accent,
                 modifier
             ) { vm.openSweep(SweepSubTab.AUTO) }
@@ -246,7 +249,7 @@ private fun GpuCurveCard(state: KernelUiState, vm: KernelViewModel, modifier: Mo
             SiliconOscilloscope(
                 clockLabel = t?.gpuEffectiveMhz ?: "-",
                 liveKhz = t?.gpuCurKhz?.toIntOrNull() ?: 0,
-                modeLabel = if (hasCurve) "UNDERVOLT" else "FÁBRICA",
+                modeLabel = stringResource(if (hasCurve) R.string.mode_undervolt else R.string.mode_stock),
                 isUvActive = hasCurve,
                 tempC = t?.thermalsC?.get("G3D"),
                 liveG3d = state.fvmapPoints.filter { it.domain == "G3D" },
@@ -295,14 +298,14 @@ private fun MiniStatCard(title: String, accent: Color, lines: List<Pair<String, 
 private fun ShortcutsCard(state: KernelUiState, vm: KernelViewModel, modifier: Modifier) {
     val pal = LocalExyPalette.current
     FrostedSurface(modifier = modifier, cornerRadius = 18.dp) {
-        Text("ATALHOS", style = CardTitleStyle, color = pal.accent2)
+        Text(stringResource(R.string.dash_header_shortcuts), style = CardTitleStyle, color = pal.accent2)
         Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            GlassMiniButton("Auto-Sweep", pal.accent2) { vm.openSweep(SweepSubTab.AUTO) }
-            GlassMiniButton("Avançado", pal.accent) { vm.openSweep(SweepSubTab.ADVANCED) }
-            GlassMiniButton("Silício", pal.accent) { vm.openDiag(DiagSubTab.SILICON) }
-            GlassMiniButton("Clocks", pal.inkPrimary) { vm.selectTab(MainTab.SYSTEM) }
-            GlassMiniButton("Log de suporte", pal.inkMuted, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
+            GlassMiniButton(stringResource(R.string.subtab_auto_sweep), pal.accent2) { vm.openSweep(SweepSubTab.AUTO) }
+            GlassMiniButton(stringResource(R.string.subtab_advanced), pal.accent) { vm.openSweep(SweepSubTab.ADVANCED) }
+            GlassMiniButton(stringResource(R.string.subtab_silicon), pal.accent) { vm.openDiag(DiagSubTab.SILICON) }
+            GlassMiniButton(stringResource(R.string.dash_shortcut_clocks), pal.inkPrimary) { vm.selectTab(MainTab.SYSTEM) }
+            GlassMiniButton(stringResource(R.string.dash_shortcut_support_log), pal.inkMuted, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
         }
     }
 }
@@ -322,7 +325,7 @@ private fun DashEditor(state: KernelUiState, vm: KernelViewModel) {
     ) {
         item {
             Text(
-                "Ordene com as setas e remova com ✕. Dois cartões de meia largura seguidos ficam lado a lado.",
+                stringResource(R.string.dash_editor_hint),
                 fontSize = 11.5.sp,
                 color = pal.inkMuted,
                 modifier = Modifier.padding(horizontal = 4.dp)
@@ -332,32 +335,38 @@ private fun DashEditor(state: KernelUiState, vm: KernelViewModel) {
             FrostedSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(c.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = pal.inkPrimary)
-                        Text(c.hint + if (c.half) " · meia largura" else "", fontSize = 10.5.sp, color = pal.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(stringResource(c.titleRes), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = pal.inkPrimary)
+                        Text(
+                            stringResource(c.hintRes) + if (c.half) stringResource(R.string.dash_editor_half_suffix) else "",
+                            fontSize = 10.5.sp,
+                            color = pal.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    EditIcon(Icons.Outlined.KeyboardArrowUp, "Subir", enabled = i > 0) { vm.moveDashCard(c, -1) }
-                    EditIcon(Icons.Outlined.KeyboardArrowDown, "Descer", enabled = i < cards.lastIndex) { vm.moveDashCard(c, +1) }
-                    EditIcon(Icons.Outlined.Close, "Remover", tint = pal.danger) { vm.removeDashCard(c) }
+                    EditIcon(Icons.Outlined.KeyboardArrowUp, stringResource(R.string.dash_editor_move_up), enabled = i > 0) { vm.moveDashCard(c, -1) }
+                    EditIcon(Icons.Outlined.KeyboardArrowDown, stringResource(R.string.dash_editor_move_down), enabled = i < cards.lastIndex) { vm.moveDashCard(c, +1) }
+                    EditIcon(Icons.Outlined.Close, stringResource(R.string.dash_editor_remove), tint = pal.danger) { vm.removeDashCard(c) }
                 }
             }
         }
         item {
             Spacer(Modifier.height(4.dp))
-            Text("ADICIONAR", style = CardTitleStyle, color = pal.accent2, modifier = Modifier.padding(horizontal = 4.dp))
+            Text(stringResource(R.string.dash_editor_add_title), style = CardTitleStyle, color = pal.accent2, modifier = Modifier.padding(horizontal = 4.dp))
             Spacer(Modifier.height(6.dp))
             if (available.isEmpty()) {
-                Text("Todos os cartões já estão no Painel.", fontSize = 11.5.sp, color = pal.inkDim, modifier = Modifier.padding(horizontal = 4.dp))
+                Text(stringResource(R.string.dash_editor_all_added), fontSize = 11.5.sp, color = pal.inkDim, modifier = Modifier.padding(horizontal = 4.dp))
             } else {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    available.forEach { c -> GlassMiniButton("+ ${c.title}", pal.accent) { vm.addDashCard(c) } }
+                    available.forEach { c -> GlassMiniButton("+ ${stringResource(c.titleRes)}", pal.accent) { vm.addDashCard(c) } }
                 }
             }
         }
         item {
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassMiniButton("Restaurar padrão", pal.inkMuted, onClick = vm::resetDash)
-                GlassMiniButton("Concluir", pal.accent2, onClick = vm::toggleDashEdit)
+                GlassMiniButton(stringResource(R.string.dash_editor_reset), pal.inkMuted, onClick = vm::resetDash)
+                GlassMiniButton(stringResource(R.string.action_done), pal.accent2, onClick = vm::toggleDashEdit)
             }
         }
     }

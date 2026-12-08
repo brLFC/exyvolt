@@ -122,16 +122,21 @@ sealed class SweepPlan(
          */
         fun forChip(profile: ChipProfile, stock: List<FvPoint>, available: List<Int> = emptyList()): SweepPlan {
             val g3d = stock.sortedBy { it.index }
-            require(g3d.size == profile.gpuLevels && g3d.map { it.index } == (0 until profile.gpuLevels).toList()) {
-                "Tabela G3D inesperada (${g3d.size} pontos; o ${profile.name} tem ${profile.gpuLevels})."
-            }
+            coreRequire(
+                g3d.size == profile.gpuLevels && g3d.map { it.index } == (0 until profile.gpuLevels).toList(),
+                uiText = { CoreText.Res(CoreTextKey.SWEEP_PLAN_UNEXPECTED_TABLE, g3d.size, profile.name, profile.gpuLevels) },
+                debugMessage = { "Tabela G3D inesperada (${g3d.size} pontos; o ${profile.name} tem ${profile.gpuLevels})." }
+            )
             val clocks = profile.gpuFreqsKhz.sorted()
             val plan = if (profile.autoSweepPointwise) pointPlan(g3d, clocks) else segmentPlan(g3d, clocks)
             if (available.isNotEmpty()) {
                 val missing = plan.targets.flatMap { listOf(it.khz, it.altKhz, it.validationAltKhz) }.distinct().filter { it !in available }
-                require(missing.isEmpty()) {
-                    "O driver da GPU não oferece ${missing.sorted().joinToString { "${it / 1000} MHz" }}: o firmware mudou os clocks. Gere o log de suporte."
-                }
+                val missingLabel = missing.sorted().joinToString { "${it / 1000} MHz" }
+                coreRequire(
+                    missing.isEmpty(),
+                    uiText = { CoreText.Res(CoreTextKey.SWEEP_PLAN_MISSING_CLOCKS, missingLabel) },
+                    debugMessage = { "O driver da GPU não oferece $missingLabel: o firmware mudou os clocks. Gere o log de suporte." }
+                )
             }
             return plan
         }
@@ -142,7 +147,11 @@ sealed class SweepPlan(
             val targets = POINT_SWEEP_INDICES.map { idx ->
                 val pt = g3d[idx]
                 val khz = pt.rateKhz
-                require(khz in clocks) { "Ponto G3D $idx (${khz / 1000} MHz) não é clock do driver." }
+                coreRequire(
+                    khz in clocks,
+                    uiText = { CoreText.Res(CoreTextKey.SWEEP_PLAN_NON_DRIVER_CLOCK, idx, khz / 1000) },
+                    debugMessage = { "Ponto G3D $idx (${khz / 1000} MHz) não é clock do driver." }
+                )
                 val loop = khz / 1000 >= 509
                 SweepTarget(
                     khz = khz,

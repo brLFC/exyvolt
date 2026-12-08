@@ -100,7 +100,9 @@ data class SiliconReport(
     /** Domains whose fvmap arrived modified (UV applied before read). */
     val uvChecks: List<FvCheck> = emptyList(),
     /** Verified stock tables from this read (kHz -> uV) to persist as a clean snapshot. */
-    val cleanStock: Map<String, Map<Int, Int>> = emptyMap()
+    val cleanStock: Map<String, Map<Int, Int>> = emptyMap(),
+    /** Localizable counterpart of [notes] for UI display. */
+    val noteTexts: List<CoreText> = notes.map { CoreText.Raw(it) }
 ) {
     val socName: String? get() = SiliconMath.marketingName(socId)
 
@@ -474,7 +476,8 @@ object SiliconMath {
         notes: List<String>,
         boot: Map<String, List<Pair<Int, Int>>> = emptyMap(),
         snapshot: Map<String, Map<Int, Int>> = emptyMap(),
-        profile: ChipProfile = ChipProfiles.current
+        profile: ChipProfile = ChipProfiles.current,
+        noteTexts: List<CoreText> = notes.map { CoreText.Raw(it) }
     ): SiliconReport {
         val layout = profile.asvLayout
         val decode = profile.siliconDecode
@@ -577,7 +580,8 @@ object SiliconMath {
             notes = notes,
             rawAsv = rawAsv,
             uvChecks = checks.filter { it.trust == FvTrust.SHIFTED || it.trust == FvTrust.ALTERED },
-            cleanStock = cleanStock
+            cleanStock = cleanStock,
+            noteTexts = noteTexts
         )
     }
 

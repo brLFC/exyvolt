@@ -43,11 +43,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.exyvolt.app.R
 import com.exyvolt.app.core.ChipProfile
 import com.exyvolt.app.core.ChipProfiles
 import com.exyvolt.app.core.CurvaOrigin
@@ -174,7 +176,7 @@ internal fun SiliconOscilloscope(
                     text = if (inspected != null) {
                         "${inspected.mhz} MHz · ${"%.1f".format(inspected.stockMv)}→${"%.1f".format(inspected.uvMv)} mV"
                     } else {
-                        "Média UV -${"%.1f".format(avgSaveMv)} mV" + if (realData) "" else " (ref.)"
+                        stringResource(R.string.osc_avg_uv, avgSaveMv, if (realData) "" else stringResource(R.string.osc_ref_suffix))
                     },
                     fontFamily = FontFamily.Monospace,
                     fontSize = 10.sp,
@@ -300,7 +302,7 @@ internal fun SiliconOscilloscope(
         Spacer(Modifier.height(4.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("${curveData.firstOrNull()?.mhz ?: 0} MHz", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim)
-            Text("toque ou arraste", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim)
+            Text(stringResource(R.string.osc_touch_hint), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim)
             Text("${curveData.lastOrNull()?.mhz ?: 0} MHz", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim)
         }
     }
@@ -351,8 +353,8 @@ internal fun SlidingModeToggle(
                     .clip(RoundedCornerShape(999.dp))
                     .clickable(enabled = enabled && isUv) { view.hapticTick(); onSelectStk() }
             ) {
-                Text("FÁBRICA", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 0.8.sp, color = if (!isUv) pal.inkPrimary else pal.inkMuted)
-                Text("tensão original", fontSize = 10.sp, color = if (!isUv) pal.accent2 else pal.inkDim, maxLines = 1)
+                Text(stringResource(R.string.mode_stock), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 0.8.sp, color = if (!isUv) pal.inkPrimary else pal.inkMuted)
+                Text(stringResource(R.string.mode_stock_sub), fontSize = 10.sp, color = if (!isUv) pal.accent2 else pal.inkDim, maxLines = 1)
             }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -364,7 +366,7 @@ internal fun SlidingModeToggle(
                     .clickable(enabled = enabled && !isUv) { view.hapticTick(); onSelectUv() }
             ) {
                 Text(
-                    "UNDERVOLT",
+                    stringResource(R.string.mode_undervolt),
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.sp,
@@ -399,16 +401,17 @@ internal fun curveUsable(state: KernelUiState): Boolean {
 }
 
 /** Subtitle on the UV side of the toggle: max drop of the curve, or what is missing to get one. */
+@Composable
 internal fun uvToggleSubtitle(state: KernelUiState): String {
     val src = state.curvaSource
     return when {
-        src == null || src.origin == CurvaOrigin.MISSING -> "meça no Sweep"
-        !src.calibrated -> "refaça no Sweep"
-        src.matches(FvmapMath.fvmapFingerprint(state.factoryG3d)) == false -> "outro chip · refaça"
+        src == null || src.origin == CurvaOrigin.MISSING -> stringResource(R.string.uv_sub_measure)
+        !src.calibrated -> stringResource(R.string.uv_sub_remeasure)
+        src.matches(FvmapMath.fvmapFingerprint(state.factoryG3d)) == false -> stringResource(R.string.uv_sub_other_chip)
         else -> {
             val drop = buildOscPoints(state.fvmapPoints.filter { it.domain == "G3D" }, state.factoryG3d, state.curvaPoints)
                 .first.maxOfOrNull { it.stockMv - it.uvMv }
-            if (drop != null && drop >= 1.0) "sua curva · até −${"%.0f".format(drop)} mV" else "sua curva"
+            if (drop != null && drop >= 1.0) stringResource(R.string.uv_sub_your_curve_drop, drop) else stringResource(R.string.uv_sub_your_curve)
         }
     }
 }
@@ -428,30 +431,30 @@ internal fun CurvaStatusCard(
     onClick: () -> Unit
 ) {
     val pal = LocalExyPalette.current
-    val (bootText, bootOk) = when {
-        ksu == null -> (if (rootGranted) "boot: verificando" else "boot: —") to true
-        !ksu.installed -> "boot: não instalado" to true
-        !ksu.enabled -> "boot: desativado" to false
-        !ksu.kernelMatches -> "boot: kernel mudou" to false
-        ksu.bootBlocked -> "boot: bloqueado" to false
-        ksu.legacyCurve -> "boot: curva de teste" to false
-        !ksu.curvaInSync -> "boot: curva antiga" to false
-        ksu.stabilizing -> "boot: estabilizando" to true
-        else -> "boot: ativo" to true
+    val (bootRes, bootOk) = when {
+        ksu == null -> (if (rootGranted) R.string.curve_boot_checking else R.string.curve_boot_unknown) to true
+        !ksu.installed -> R.string.curve_boot_not_installed to true
+        !ksu.enabled -> R.string.curve_boot_disabled to false
+        !ksu.kernelMatches -> R.string.curve_boot_kernel_changed to false
+        ksu.bootBlocked -> R.string.curve_boot_blocked to false
+        ksu.legacyCurve -> R.string.curve_boot_legacy to false
+        !ksu.curvaInSync -> R.string.curve_boot_outdated to false
+        ksu.stabilizing -> R.string.curve_boot_stabilizing to true
+        else -> R.string.curve_boot_active to true
     }
-    val detail = when {
-        src == null -> ""
-        src.origin == CurvaOrigin.MISSING -> "toque para medir no Sweep"
-        src.origin == CurvaOrigin.LEGACY -> "de testes antigos · refaça"
-        !src.calibrated -> "origem desconhecida · refaça"
-        !usable -> "outra tabela de fábrica · refaça"
-        else -> "medida neste chip"
+    val detailRes = when {
+        src == null -> null
+        src.origin == CurvaOrigin.MISSING -> R.string.curve_detail_missing
+        src.origin == CurvaOrigin.LEGACY -> R.string.curve_detail_legacy
+        !src.calibrated -> R.string.curve_detail_unknown
+        !usable -> R.string.curve_detail_other_stock
+        else -> R.string.curve_detail_measured
     }
     FrostedSurface(modifier = modifier, cornerRadius = 18.dp, onClick = onClick) {
-        Text("CURVA", style = CardTitleStyle, color = pal.accent)
+        Text(stringResource(R.string.curve_card_title), style = CardTitleStyle, color = pal.accent)
         Spacer(Modifier.height(4.dp))
         Text(
-            src?.origin?.label ?: "-",
+            src?.uiLabel() ?: "-",
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Bold,
             fontSize = 16.sp,
@@ -460,9 +463,9 @@ internal fun CurvaStatusCard(
             overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.height(2.dp))
-        if (detail.isNotEmpty()) {
+        if (detailRes != null) {
             Text(
-                detail,
+                stringResource(detailRes),
                 fontSize = 11.sp,
                 color = if (usable) pal.inkMuted else pal.warn,
                 maxLines = 1,
@@ -470,11 +473,11 @@ internal fun CurvaStatusCard(
             )
         }
         Text(
-            if (guardOn) "te_gguard armada" else "te_gguard desligada",
+            stringResource(if (guardOn) R.string.curve_guard_armed else R.string.curve_guard_off),
             fontSize = 11.sp,
             color = if (guardOn) pal.accent2 else pal.inkMuted,
             maxLines = 1
         )
-        Text(bootText, fontSize = 11.sp, color = if (bootOk) pal.inkMuted else pal.warn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(stringResource(bootRes), fontSize = 11.sp, color = if (bootOk) pal.inkMuted else pal.warn, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

@@ -30,11 +30,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.exyvolt.app.R
 import com.exyvolt.app.core.ChipProfiles
 import com.exyvolt.app.core.ClockRequests
 import com.exyvolt.app.core.GpuGovernorInfo
@@ -43,16 +45,17 @@ import com.exyvolt.app.ui.theme.LocalExyPalette
 /** Display order for sgpu sub-governors (unknown names sort last). */
 internal val SGPU_GOVERNOR_ORDER = listOf("conservative", "interactive", "profiler", "static")
 
+@Composable
 internal fun sgpuGovernorDescription(name: String, info: GpuGovernorInfo): String {
     val hs = info.highspeedKhz?.let { khz ->
-        " Carga ≥ ${info.highspeedLoad ?: 99}% abaixo de ${khz / 1000} MHz salta direto para ${khz / 1000} MHz."
-    } ?: ""
+        stringResource(R.string.sys_gov_hs_suffix, info.highspeedLoad ?: 99, khz / 1000)
+    }.orEmpty()
     return when (name) {
-        "conservative" -> "Padrão da Samsung. Sobe um nível quando a carga passa do limiar de subida da frequência atual e desce um nível depois de ficar abaixo do limiar de descida pelo tempo de espera.$hs"
-        "interactive" -> "Calcula a frequência que deixaria a carga no alvo do nível atual e pula direto para ela, vários níveis de uma vez. Responde mais rápido a picos e pode gastar mais; desce respeitando o tempo de espera.$hs"
-        "profiler" -> "Entrega a decisão ao Exynos Profiler: média ponderada da carga nos últimos 12 ciclos mais a margem do perfil de desempenho, que considera o tempo de quadro quando há um jogo sendo acompanhado."
-        "static" -> "Modo de teste: sobe e desce por todas as frequências entre o mínimo e o máximo, um nível por ciclo, ignorando a carga. Esquenta e gasta bateria; pede confirmação e volta sozinho em 15 s."
-        else -> "Sub-governador exposto pelo driver da sgpu."
+        "conservative" -> stringResource(R.string.sys_gov_desc_conservative, hs)
+        "interactive" -> stringResource(R.string.sys_gov_desc_interactive, hs)
+        "profiler" -> stringResource(R.string.sys_gov_desc_profiler)
+        "static" -> stringResource(R.string.sys_gov_desc_static)
+        else -> stringResource(R.string.sys_gov_desc_other)
     }
 }
 
@@ -102,42 +105,39 @@ internal fun GpuGovernorCard(info: GpuGovernorInfo?, hw: Boolean, vm: KernelView
     FrostedSurface(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("GOVERNADOR · SGPU", style = CardTitleStyle, color = pal.inkMuted)
+                Text(stringResource(R.string.sys_gov_sgpu_title), style = CardTitleStyle, color = pal.inkMuted)
                 InfoChip(expanded = showInfo) { showInfo = !showInfo }
             }
             info?.subGovernor?.let { Text(it, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, color = pal.accent2) }
         }
         InfoBubbleSection(
-            tag = "COMO FUNCIONA",
-            explanation = "A Samsung registra um único governador devfreq para a GPU (sgpu_governor) e escolhe o algoritmo dentro dele: " +
-                "são estes sub-governadores. Os limiares de cada frequência vêm da dvfs_table e a troca vale até reiniciar. " +
-                "Os governadores genéricos do Linux ficaram de fora: com eles o driver da GPU fica com um ponteiro nulo e o kernel " +
-                "trava quando a multimídia pede clock mínimo à GPU.",
+            tag = stringResource(R.string.sys_gov_info_tag),
+            explanation = stringResource(R.string.sys_gov_info_body),
             expanded = showInfo,
             onClose = { showInfo = false }
         )
         Spacer(Modifier.height(8.dp))
         when {
-            info == null -> Text("Lendo o governador da GPU...", fontSize = 11.5.sp, color = pal.inkDim)
+            info == null -> Text(stringResource(R.string.sys_gov_reading), fontSize = 11.5.sp, color = pal.inkDim)
             !info.sgpuActive -> {
                 Text(
-                    "O devfreq da GPU está em '${info.devfreqGovernor}': os governadores da Samsung estão parados e o driver pode travar o kernel. Volte ao sgpu_governor.",
+                    stringResource(R.string.sys_gov_not_sgpu, info.devfreqGovernor),
                     fontSize = 11.5.sp,
                     color = pal.warn
                 )
                 Spacer(Modifier.height(8.dp))
-                GlassMiniButton("Voltar ao sgpu_governor", pal.accent2, enabled = hw) {
+                GlassMiniButton(stringResource(R.string.sys_gov_restore_btn), pal.accent2, enabled = hw) {
                     view.hapticConfirm()
                     vm.restoreSgpuGovernor()
                 }
             }
-            info.subAvailable.isEmpty() -> Text("O driver não listou sub-governadores (interface/available_governors).", fontSize = 11.5.sp, color = pal.inkDim)
+            info.subAvailable.isEmpty() -> Text(stringResource(R.string.sys_gov_none_listed), fontSize = 11.5.sp, color = pal.inkDim)
             else -> {
                 val ordered = info.subAvailable.sortedBy { g -> SGPU_GOVERNOR_ORDER.indexOf(g).let { if (it < 0) 99 else it } }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ordered.forEach { gov ->
                         GovernorChip(
-                            label = if (gov == "conservative") "$gov · padrão" else gov,
+                            label = if (gov == "conservative") stringResource(R.string.sys_gov_default_chip, gov) else gov,
                             active = gov == info.subGovernor,
                             enabled = hw,
                             warning = gov == "static"
@@ -152,21 +152,21 @@ internal fun GpuGovernorCard(info: GpuGovernorInfo?, hw: Boolean, vm: KernelView
                     Text(sgpuGovernorDescription(cur, info), fontSize = 11.5.sp, lineHeight = 15.sp, color = pal.inkMuted)
                 }
                 Spacer(Modifier.height(8.dp))
-                SpecRow("Ciclo de decisão", info.pollingMs?.let { "$it ms" } ?: "—")
+                SpecRow(stringResource(R.string.sys_spec_polling), info.pollingMs?.let { "$it ms" } ?: "—")
                 // Keep value short so SpecRow doesn't ellipsize; show delay only when non-zero.
                 SpecRow(
-                    "Salto rápido",
+                    stringResource(R.string.sys_spec_highspeed),
                     info.highspeedKhz?.let { khz ->
                         val delay = info.highspeedDelayMs?.takeIf { it > 0 }?.let { " · $it ms" }.orEmpty()
-                        "${khz / 1000} MHz se carga ≥ ${info.highspeedLoad ?: "?"}%$delay"
+                        stringResource(R.string.sys_highspeed_val, khz / 1000, info.highspeedLoad?.toString() ?: "?", delay)
                     } ?: "—"
                 )
-                SpecRow("Fonte de carga", info.utilizationSource ?: "—")
+                SpecRow(stringResource(R.string.sys_spec_util_source), info.utilizationSource ?: "—")
                 if (info.levels.isNotEmpty()) {
-                    ExpandToggleRow("Limiares por frequência (${info.levels.size} níveis)", showTable) { showTable = !showTable }
+                    ExpandToggleRow(stringResource(R.string.sys_expand_thresholds, info.levels.size), showTable) { showTable = !showTable }
                     AnimatedVisibility(visible = showTable) {
                         Column {
-                            Text("   MHz      mV   sobe  desce  espera", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim)
+                            Text(stringResource(R.string.sys_thresholds_header), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim)
                             info.levels.forEach { l ->
                                 Text(
                                     "%6d %7.1f   >%2d%%   <%2d%%  %3d ms".format(l.khz / 1000, l.uv / 1000.0, l.upPct, l.downPct, l.downstayMs),
@@ -177,7 +177,7 @@ internal fun GpuGovernorCard(info: GpuGovernorInfo?, hw: Boolean, vm: KernelView
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "Conservative e interactive sobem acima de \"sobe\" e só descem depois de \"espera\" abaixo de \"desce\".",
+                                stringResource(R.string.sys_thresholds_note),
                                 fontSize = 10.5.sp,
                                 color = pal.inkMuted
                             )
@@ -226,11 +226,11 @@ internal fun GovernorClockManagerPane(state: KernelUiState, vm: KernelViewModel)
                     FrostedSurface(modifier = Modifier.fillMaxWidth()) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                if (state.rootGranted) "Lendo governadores e clocks..." else "Sem acesso root.",
+                                stringResource(if (state.rootGranted) R.string.sys_reading_clocks else R.string.no_root_period),
                                 fontSize = 12.sp,
                                 color = pal.inkMuted
                             )
-                            GlassMiniButton("Ler agora", pal.accent2, onClick = vm::loadClockDomains)
+                            GlassMiniButton(stringResource(R.string.sys_btn_read_now), pal.accent2, onClick = vm::loadClockDomains)
                         }
                     }
                 }
@@ -253,11 +253,11 @@ internal fun GovernorClockManagerPane(state: KernelUiState, vm: KernelViewModel)
                     FrostedSurface(modifier = Modifier.fillMaxWidth(), highlighted = true) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(dom.label.uppercase(), style = CardTitleStyle, color = pal.accent2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(clockDomainLabelUi(dom.label).uppercase(), style = CardTitleStyle, color = pal.accent2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Spacer(Modifier.height(4.dp))
                                 Row(verticalAlignment = Alignment.Bottom) {
                                     Text(
-                                        if (dom.curKhz > 0) "${dom.curKhz / 1000}" else "Idle",
+                                        if (dom.curKhz > 0) "${dom.curKhz / 1000}" else stringResource(R.string.idle_label),
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 30.sp,
@@ -269,7 +269,7 @@ internal fun GovernorClockManagerPane(state: KernelUiState, vm: KernelViewModel)
                                 }
                                 Text(govLabel, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, color = pal.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            GlassMiniButton("Padrão", pal.inkMuted, enabled = hw) {
+                            GlassMiniButton(stringResource(R.string.sys_btn_default), pal.inkMuted, enabled = hw) {
                                 view.hapticTick()
                                 vm.resetDomainClocks(dom.key)
                             }
@@ -289,14 +289,18 @@ internal fun GovernorClockManagerPane(state: KernelUiState, vm: KernelViewModel)
                             if (reqMaxK != null) {
                                 Spacer(Modifier.height(8.dp))
                                 Text(
-                                    "Pedido ${reqMaxK / 1000} MHz · limitado a ${curMaxK / 1000} MHz " +
-                                        "${(dom.capSource ?: ClockRequests.CapSource.SYSTEM).label} agora",
+                                    stringResource(
+                                        R.string.sys_cap_notice,
+                                        reqMaxK / 1000,
+                                        curMaxK / 1000,
+                                        (dom.capSource ?: ClockRequests.CapSource.SYSTEM).uiLabel()
+                                    ),
                                     fontSize = 11.5.sp,
                                     color = pal.warn
                                 )
                             }
                         } else {
-                            Text("O kernel não listou os clocks deste domínio.", fontSize = 11.5.sp, color = pal.inkDim)
+                            Text(stringResource(R.string.sys_no_clocks), fontSize = 11.5.sp, color = pal.inkDim)
                         }
                     }
                 }
@@ -307,10 +311,10 @@ internal fun GovernorClockManagerPane(state: KernelUiState, vm: KernelViewModel)
                 } else
                 item {
                     FrostedSurface(modifier = Modifier.fillMaxWidth()) {
-                        Text("GOVERNADOR", style = CardTitleStyle, color = pal.inkMuted)
+                        Text(stringResource(R.string.sys_gov_title), style = CardTitleStyle, color = pal.inkMuted)
                         Spacer(Modifier.height(8.dp))
                         if (dom.availableGovernors.isEmpty()) {
-                            Text("Nenhum governador listado pelo kernel.", fontSize = 11.5.sp, color = pal.inkDim)
+                            Text(stringResource(R.string.sys_no_govs), fontSize = 11.5.sp, color = pal.inkDim)
                         } else {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(dom.availableGovernors) { gov ->
@@ -328,11 +332,12 @@ internal fun GovernorClockManagerPane(state: KernelUiState, vm: KernelViewModel)
             // Overview card: all clock domains plus memory (MIF) and shared L3 cache (DSU).
             item {
                 val tel = state.telemetry
+                val idleStr = stringResource(R.string.idle_label)
                 FrostedSurface(modifier = Modifier.fillMaxWidth()) {
-                    Text("VISÃO GERAL", style = CardTitleStyle, color = pal.inkMuted)
+                    Text(stringResource(R.string.sys_overview_title), style = CardTitleStyle, color = pal.inkMuted)
                     Spacer(Modifier.height(4.dp))
                     state.clockDomains.forEach { d ->
-                        val cStr = if (d.curKhz > 0) "${d.curKhz / 1000} MHz" else "Idle"
+                        val cStr = if (d.curKhz > 0) "${d.curKhz / 1000} MHz" else idleStr
                         val govLabel = if (d.key == "G3D") state.gpuGov?.subGovernor ?: d.governor else d.governor
                         SpecRow(d.label.substringBefore(" ·").substringBefore(" ("), "$cStr · $govLabel")
                     }

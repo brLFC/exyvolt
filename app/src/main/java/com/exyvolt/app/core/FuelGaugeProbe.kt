@@ -48,8 +48,40 @@ internal object FuelGaugeProbe {
         return parseBatteryProblem(out, featureLabel)
     }
 
+    /** Localized variant of [batteryProblem] returning a [CoreText] reason or null when discharging cleanly. */
+    suspend fun batteryProblemUi(shell: RootShell, forDna: Boolean): CoreText? {
+        val out = shell.exec(
+            "echo \"ST=\$(cat ${HardwareSpec.BAT_DIR}/status 2>/dev/null)\"; " +
+                "for s in ac usb wireless pogo; do echo \"ON=\$(cat /sys/class/power_supply/${'$'}s/online 2>/dev/null)\"; done"
+        ).stdout
+        return parseBatteryProblemUi(out, forDna)
+    }
+
     /** Pure parser for [batteryProblem] tagged shell output (avoids positional shift if status is empty). */
     fun parseBatteryProblem(raw: String, featureLabel: String): String? {
+        val (status, plugged) = parseStatusAndPlugged(raw)
+        return when {
+            plugged || status.equals("Charging", true) || status.equals("Full", true) ->
+                "Desconecte o carregador: $featureLabel mede o consumo pela bateria."
+            !status.equals("Discharging", true) && status.isNotEmpty() ->
+                "A bateria não está descarregando ($status). Desconecte o carregador e desligue a Pausa de carga."
+            else -> null
+        }
+    }
+
+    /** Pure parser returning a localizable [CoreText] battery-gating reason, or null when discharging cleanly. */
+    fun parseBatteryProblemUi(raw: String, forDna: Boolean): CoreText? {
+        val (status, plugged) = parseStatusAndPlugged(raw)
+        return when {
+            plugged || status.equals("Charging", true) || status.equals("Full", true) ->
+                CoreText.Res(if (forDna) CoreTextKey.FG_UNPLUG_CHARGER_DNA else CoreTextKey.FG_UNPLUG_CHARGER_CAL)
+            !status.equals("Discharging", true) && status.isNotEmpty() ->
+                CoreText.Res(CoreTextKey.FG_NOT_DISCHARGING, status)
+            else -> null
+        }
+    }
+
+    private fun parseStatusAndPlugged(raw: String): Pair<String, Boolean> {
         var status = ""
         var plugged = false
         raw.lineSequence().forEach { ln ->
@@ -59,12 +91,6 @@ internal object FuelGaugeProbe {
                 t.startsWith("ON=") -> if (t.removePrefix("ON=").trim() == "1") plugged = true
             }
         }
-        return when {
-            plugged || status.equals("Charging", true) || status.equals("Full", true) ->
-                "Desconecte o carregador: $featureLabel mede o consumo pela bateria."
-            !status.equals("Discharging", true) && status.isNotEmpty() ->
-                "A bateria não está descarregando ($status). Desconecte o carregador e desligue a Pausa de carga."
-            else -> null
-        }
+        return status to plugged
     }
 }

@@ -126,6 +126,43 @@ object KmiMath {
         return problems
     }
 
+    /** Localizable counterpart of [abiProblems] for UI display in Settings › Auto-Adapt. */
+    fun abiProblemTexts(
+        moduleVermagic: String,
+        moduleThisModuleSize: Int,
+        running: KernelKmi?,
+        referenceVermagic: String?,
+        referenceThisModuleSize: Int?
+    ): List<CoreText> {
+        val problems = mutableListOf<CoreText>()
+        val built = parse(moduleVermagic)
+        when {
+            running == null -> problems += CoreText.Res(CoreTextKey.KMI_SET_KERNEL_UNREADABLE)
+            built == null -> problems += CoreText.Res(CoreTextKey.KMI_ABI_VERMAGIC_UNREADABLE)
+            built.base != running.base ->
+                problems += CoreText.Res(CoreTextKey.KMI_ABI_BASE_MISMATCH, running.base, built.base)
+            built.androidRelease != running.androidRelease ->
+                problems += CoreText.Res(CoreTextKey.KMI_ABI_BRANCH_MISMATCH, running.branch, built.branch)
+            built.generation != running.generation ->
+                problems += CoreText.Res(CoreTextKey.KMI_ABI_GEN_MISMATCH, running.generation?.toString() ?: "?", built.generation?.toString() ?: "?")
+            built.pageSize != null && running.pageSize != null && built.pageSize != running.pageSize ->
+                problems += CoreText.Res(CoreTextKey.KMI_ABI_PAGESIZE_MISMATCH, running.pageSize, built.pageSize)
+        }
+        if (referenceVermagic != null) {
+            val ref = vermagicFlags(referenceVermagic)
+            val mod = vermagicFlags(moduleVermagic)
+            if (ref != mod) problems += CoreText.Res(CoreTextKey.KMI_ABI_FLAGS_MISMATCH, ref, mod)
+        }
+        if (referenceThisModuleSize != null && referenceThisModuleSize != moduleThisModuleSize) {
+            problems += CoreText.Res(
+                CoreTextKey.KMI_ABI_STRUCT_SIZE,
+                referenceThisModuleSize.toString(16),
+                moduleThisModuleSize.toString(16)
+            )
+        }
+        return problems
+    }
+
     // --- Origin of each imported symbol's CRC ---
 
     enum class CrcSource(val label: String) {
@@ -224,7 +261,10 @@ object KmiMath {
 
     sealed class SetChoice {
         data class Ready(val set: ModuleSetInfo) : SetChoice()
-        data class Unsupported(val reason: String) : SetChoice()
+        data class Unsupported(
+            val reason: String,
+            val uiReason: CoreText = CoreText.Raw(reason)
+        ) : SetChoice()
     }
 
     /** "key=value" per line; lines starting with # are comments. */
@@ -248,23 +288,31 @@ object KmiMath {
      * SRAM layouts that vary per chip, so a set never runs on an unlisted SoC even if KMI matches.
      */
     fun chooseModuleSet(sets: List<ModuleSetInfo>, running: KernelKmi?, soc: String?): SetChoice {
-        if (sets.isEmpty()) return SetChoice.Unsupported("este APK não traz módulos")
+        if (sets.isEmpty()) {
+            return SetChoice.Unsupported("este APK não traz módulos", CoreText.Res(CoreTextKey.KMI_SET_NO_MODULES))
+        }
         val socL = soc?.lowercase()?.takeIf { it.isNotBlank() }
         val forChip = sets.filter { socL != null && socL in it.socs }
         if (forChip.isEmpty()) {
             val known = sets.flatMap { it.socs }.distinct().joinToString { ExynosChips.label(it) }
+            val chipLabel = ExynosChips.label(soc)
             return SetChoice.Unsupported(
-                "ainda não há módulos para o ${ExynosChips.label(soc)}. Eles leem a tabela de tensões e a SRAM do " +
-                    "firmware, que mudam de um chip para outro. Hoje: $known"
+                "ainda não há módulos para o $chipLabel. Eles leem a tabela de tensões e a SRAM do " +
+                    "firmware, que mudam de um chip para outro. Hoje: $known",
+                CoreText.Res(CoreTextKey.KMI_SET_CHIP_UNSUPPORTED, chipLabel, known)
             )
         }
-        if (running == null) return SetChoice.Unsupported("versão do kernel em uso ilegível")
+        if (running == null) {
+            return SetChoice.Unsupported("versão do kernel em uso ilegível", CoreText.Res(CoreTextKey.KMI_SET_KERNEL_UNREADABLE))
+        }
         forChip.firstOrNull { it.kmi?.sameKmi(running) == true }?.let { return SetChoice.Ready(it) }
         val built = forChip.joinToString { s -> s.kmi?.let { "${it.branch} (KMI ${it.generation ?: "?"})" } ?: s.dir }
+        val gen = running.generation?.toString() ?: "?"
         return SetChoice.Unsupported(
-            "o kernel em uso é ${running.branch} (KMI ${running.generation ?: "?"}) e os módulos deste chip foram " +
+            "o kernel em uso é ${running.branch} (KMI $gen) e os módulos deste chip foram " +
                 "compilados para $built. Entre KMIs diferentes mudam struct module e os CRCs, então é preciso " +
-                "compilar os módulos para este kernel"
+                "compilar os módulos para este kernel",
+            CoreText.Res(CoreTextKey.KMI_SET_KMI_MISMATCH, running.branch, gen, built)
         )
     }
 
@@ -291,5 +339,21 @@ object KmiMath {
         if (stderr.contains("File exists")) return "O $mod já estava carregado."
         val last = stderr.lines().map { it.trim() }.lastOrNull { it.isNotEmpty() }
         return "Falha ao carregar o $mod${last?.let { ": $it" }.orEmpty()}"
+    }
+
+    /** Localizable counterpart of [explainInsmodFailure] for user-facing error banners and kernel test rows. */
+    fun explainInsmodFailureUi(mod: String, stderr: String): CoreText {
+        DISAGREES_RE.find(stderr)?.let {
+            return CoreText.Res(CoreTextKey.KMI_INSMOD_CRC, mod, it.groupValues[1])
+        }
+        UNKNOWN_RE.find(stderr)?.let {
+            return CoreText.Res(CoreTextKey.KMI_INSMOD_UNKNOWN_SYM, mod, it.groupValues[1])
+        }
+        if (stderr.contains("version magic", ignoreCase = true)) {
+            return CoreText.Res(CoreTextKey.KMI_INSMOD_VERMAGIC, mod)
+        }
+        if (stderr.contains("File exists")) return CoreText.Res(CoreTextKey.KMI_INSMOD_EXISTS, mod)
+        val last = stderr.lines().map { it.trim() }.lastOrNull { it.isNotEmpty() }
+        return CoreText.Res(CoreTextKey.KMI_INSMOD_GENERIC, mod, last?.let { ": $it" }.orEmpty())
     }
 }

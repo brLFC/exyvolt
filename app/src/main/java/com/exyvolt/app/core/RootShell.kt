@@ -14,9 +14,11 @@ import java.util.concurrent.TimeUnit
 data class ShellResult(
     val exitCode: Int,
     val stdout: String,
-    val stderr: String
+    val stderr: String,
+    val stderrUi: CoreText? = null
 ) {
     val isSuccess: Boolean get() = exitCode == 0
+    val stderrText: CoreText get() = stderrUi ?: CoreText.Raw(stderr)
 }
 
 /** Like [runCatching], but always rethrows coroutine [CancellationException]. */
@@ -63,23 +65,29 @@ object ProbePolicy {
 
     fun assertSafeCommand(cmd: String) {
         FORBIDDEN_SUBSTRINGS.forEach { bad ->
-            require(!cmd.contains(bad)) {
-                "Operação bloqueada por segurança (ProbePolicy): acesso proibido a '$bad'."
-            }
+            coreRequire(
+                !cmd.contains(bad),
+                uiText = { CoreText.Res(CoreTextKey.SHELL_POLICY_READ_BLOCKED, bad) },
+                debugMessage = { "Operação bloqueada por segurança (ProbePolicy): acesso proibido a '$bad'." }
+            )
         }
     }
 
     fun assertWritablePath(path: String) {
         FORBIDDEN_SUBSTRINGS.forEach { bad ->
-            require(!path.contains(bad)) {
-                "Escrita bloqueada por segurança: '$path' contém '$bad'."
-            }
+            coreRequire(
+                !path.contains(bad),
+                uiText = { CoreText.Res(CoreTextKey.SHELL_POLICY_WRITE_BLOCKED, path, bad) },
+                debugMessage = { "Escrita bloqueada por segurança: '$path' contém '$bad'." }
+            )
         }
         val allowed = ALLOWED_WRITE_PREFIXES.any { path.startsWith(it) } ||
             appDirPrefixes.any { path.startsWith(it) }
-        require(allowed) {
-            "Escrita bloqueada por lista fechada (ProbePolicy): '$path'."
-        }
+        coreRequire(
+            allowed,
+            uiText = { CoreText.Res(CoreTextKey.SHELL_POLICY_ALLOWLIST_BLOCKED, path) },
+            debugMessage = { "Escrita bloqueada por lista fechada (ProbePolicy): '$path'." }
+        )
     }
 }
 
@@ -130,7 +138,12 @@ internal object RootSessions {
             val session = try {
                 acquire()
             } catch (exc: IOException) {
-                return ShellResult(127, "", exc.message ?: "Binário 'su' não encontrado.")
+                return ShellResult(
+                    127,
+                    "",
+                    exc.message ?: "Binário 'su' não encontrado.",
+                    exc.message?.let { CoreText.Raw(it) } ?: CoreText.Res(CoreTextKey.SHELL_SU_NOT_FOUND)
+                )
             } ?: return oneShot(command, timeoutMs)
             val res = try {
                 session.run(command, timeoutMs)
@@ -184,7 +197,12 @@ internal object RootSessions {
         val process = try {
             ProcessBuilder("su", "-c", command).start()
         } catch (exc: IOException) {
-            return ShellResult(127, "", exc.message ?: "Binário 'su' não encontrado.")
+            return ShellResult(
+                127,
+                "",
+                exc.message ?: "Binário 'su' não encontrado.",
+                exc.message?.let { CoreText.Raw(it) } ?: CoreText.Res(CoreTextKey.SHELL_SU_NOT_FOUND)
+            )
         }
         val stdoutBuilder = StringBuilder()
         val stderrBuilder = StringBuilder()
@@ -217,7 +235,12 @@ internal object RootSessions {
             process.destroyForcibly()
             outThread.join(300)
             errThread.join(300)
-            return ShellResult(124, stdoutBuilder.toString().trim(), timeoutMessage(timeoutMs))
+            return ShellResult(
+                124,
+                stdoutBuilder.toString().trim(),
+                timeoutMessage(timeoutMs),
+                timeoutText(timeoutMs)
+            )
         }
         outThread.join(1000)
         errThread.join(1000)
@@ -230,6 +253,8 @@ internal object RootSessions {
     }
 
     fun timeoutMessage(timeoutMs: Long): String = "Timeout após ${TimeUnit.MILLISECONDS.toSeconds(timeoutMs)}s"
+
+    fun timeoutText(timeoutMs: Long): CoreText = CoreText.Res(CoreTextKey.SHELL_TIMEOUT, TimeUnit.MILLISECONDS.toSeconds(timeoutMs))
 }
 
 /**
@@ -322,7 +347,13 @@ internal class RootSession private constructor(private val process: Process) {
         val code = if (process.waitFor(1, TimeUnit.SECONDS)) process.exitValue() else -1
         close()
         return synchronized(lock) {
-            ShellResult(if (code == 0) -1 else code, clean(bufs[0].toString()), clean(bufs[1].toString()).ifEmpty { "Sessão root encerrada." })
+            val cleanedErr = clean(bufs[1].toString())
+            ShellResult(
+                if (code == 0) -1 else code,
+                clean(bufs[0].toString()),
+                cleanedErr.ifEmpty { "Sessão root encerrada." },
+                if (cleanedErr.isEmpty()) CoreText.Res(CoreTextKey.SHELL_SESSION_CLOSED) else null
+            )
         }
     }
 

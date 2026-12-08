@@ -39,12 +39,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.exyvolt.app.core.AutoSweepEngine
+import com.exyvolt.app.R
 import com.exyvolt.app.core.AutoSweepProgress
 import com.exyvolt.app.core.ChipProfiles
 import com.exyvolt.app.core.FvPoint
@@ -60,7 +61,7 @@ import java.util.Locale
 internal fun InstrumentSweep(state: KernelUiState, vm: KernelViewModel) {
     Column(modifier = Modifier.fillMaxSize()) {
         FrostedSegmentedRow(
-            items = SweepSubTab.entries.map { it.label },
+            items = SweepSubTab.entries.map { stringResource(it.labelRes) },
             selectedIndex = state.sweepSubTab.ordinal,
             onSelect = { vm.selectSweepSubTab(SweepSubTab.entries[it]) }
         )
@@ -139,72 +140,70 @@ internal fun AutoSweepFrostedPane(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         interruption?.let { intr ->
+            val interruptedClipLabel = stringResource(R.string.sweep_clip_interrupted)
             FrostedSurface(modifier = Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("AUTO-SWEEP INTERROMPIDO", style = CardTitleStyle, color = pal.warn)
+                    Text(stringResource(R.string.sweep_interrupted_title), style = CardTitleStyle, color = pal.warn)
                     intr.atMs?.let { ms ->
                         val stamp = remember(ms) { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(ms)) }
                         Text(stamp, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim)
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                Text(intr.summary, fontSize = 12.sp, color = pal.inkPrimary)
-                intr.reason?.let { Text("Motivo: $it", fontSize = 11.5.sp, color = pal.inkMuted) }
-                intr.capNote?.let { Text(it, fontSize = 11.5.sp, color = pal.inkMuted) }
-                Text("O relatório completo também vai no log de suporte.", fontSize = 10.5.sp, color = pal.inkDim)
+                Text(intr.summaryUi.resolve(), fontSize = 12.sp, color = pal.inkPrimary)
+                intr.reasonUi?.let { Text(stringResource(R.string.sweep_interrupted_reason, it.resolve()), fontSize = 11.5.sp, color = pal.inkMuted) }
+                intr.capNoteUi?.let { Text(it.resolve(), fontSize = 11.5.sp, color = pal.inkMuted) }
+                Text(stringResource(R.string.sweep_interrupted_log_hint), fontSize = 10.5.sp, color = pal.inkDim)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    GlassMiniButton("Copiar relatório", pal.accent2) {
+                    GlassMiniButton(stringResource(R.string.sweep_btn_copy_report), pal.accent2) {
                         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("ExyVolt Auto-Sweep interrompido", intr.report))
+                        cm.setPrimaryClip(ClipData.newPlainText(interruptedClipLabel, intr.report))
                     }
-                    GlassMiniButton("Dispensar", pal.inkMuted, onClick = vm::dismissSweepInterruption)
+                    GlassMiniButton(stringResource(R.string.sweep_btn_dismiss), pal.inkMuted, onClick = vm::dismissSweepInterruption)
                 }
             }
         }
 
         FrostedSurface(modifier = Modifier.fillMaxWidth(), highlighted = sw.running) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("AUTO-SWEEP", style = CardTitleStyle, color = pal.accent2)
+                Text(stringResource(R.string.sweep_card_title), style = CardTitleStyle, color = pal.accent2)
                 InfoChip(expanded = showInfo) { showInfo = !showInfo }
             }
             InfoBubbleSection(
-                tag = "MOTOR GLES 3.1",
-                explanation = if (profile.autoSweepPointwise) {
-                    "Desce 6,25 mV por vez em cada ponto da GPU até o limiar do CLDVFS (ou o primeiro erro) e confere cada ponto com uma carga 3D. "
-                } else {
-                    "Desce 6,25 mV por vez em cada clock da GPU até a vazão cair ou surgir o primeiro erro, guarda 2 passos de margem e confere cada clock com uma carga 3D. "
-                } +
-                    "O que for reprovado volta à fábrica. Leva alguns minutos: não use o aparelho durante o teste.",
+                tag = stringResource(R.string.sweep_info_tag),
+                explanation = stringResource(if (profile.autoSweepPointwise) R.string.sweep_info_pointwise else R.string.sweep_info_segment),
                 expanded = showInfo,
                 onClose = { showInfo = false }
             )
             if (!sweepOnChip) {
                 Spacer(Modifier.height(4.dp))
-                Text(AutoSweepEngine.unavailableReason(profile), fontSize = 11.5.sp, color = pal.warn)
+                Text(stringResource(R.string.sweep_unavailable_chip, profile.name), fontSize = 11.5.sp, color = pal.warn)
             }
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = includeValidation, enabled = !sw.running, onCheckedChange = { includeValidation = it })
-                Text("Validação 3D completa (Fase 2)", fontSize = 12.sp, color = pal.inkPrimary)
+                Text(stringResource(R.string.sweep_checkbox_phase2), fontSize = 12.sp, color = pal.inkPrimary)
             }
             if (caps.isNotEmpty() && !sw.running) {
                 // A reboot mid-step caps that clock at the previous step on subsequent Sweeps.
+                val capParts = caps.toSortedMap().entries.map { (khz, cap) ->
+                    if (cap <= 0) stringResource(R.string.sweep_cap_stock, khz / 1000)
+                    else stringResource(R.string.sweep_cap_step, khz / 1000, cap)
+                }.joinToString(" · ")
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Limites de reinício: " + caps.toSortedMap().entries.joinToString(" · ") { (khz, cap) ->
-                            if (cap <= 0) "${khz / 1000} MHz na fábrica" else "${khz / 1000} MHz até -$cap"
-                        },
+                        stringResource(R.string.sweep_caps_prefix, capParts),
                         fontSize = 11.sp,
                         color = pal.warn,
                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
-                    GlassMiniButton("Esquecer", pal.inkMuted, onClick = vm::forgetSweepCaps)
+                    GlassMiniButton(stringResource(R.string.sweep_btn_forget), pal.inkMuted, onClick = vm::forgetSweepCaps)
                 }
             }
             if (sw.running || sw.progressFraction > 0f) {
                 Text(
-                    listOf(sw.phase, sw.currentPointLabel).filter { it.isNotBlank() }.joinToString(" · "),
+                    listOf(sw.phaseUi.resolve(), sw.currentPointLabelUi.resolve()).filter { it.isNotBlank() }.joinToString(" · "),
                     fontFamily = FontFamily.Monospace,
                     fontSize = 10.5.sp,
                     color = pal.accent2,
@@ -217,16 +216,16 @@ internal fun AutoSweepFrostedPane(
             Spacer(Modifier.height(8.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 if (!sw.running) {
-                    GlassMiniButton("Iniciar", pal.accent2, enabled = hw && sweepOnChip) { vm.startAutoSweep(includeValidation) }
+                    GlassMiniButton(stringResource(R.string.action_start), pal.accent2, enabled = hw && sweepOnChip) { vm.startAutoSweep(includeValidation) }
                 } else {
-                    GlassMiniButton("Parar", pal.danger, onClick = vm::stopAutoSweep)
+                    GlassMiniButton(stringResource(R.string.action_stop), pal.danger, onClick = vm::stopAutoSweep)
                 }
                 if (!sw.running && sw.recommendedCurvaText != null) {
-                    GlassMiniButton("Aplicar UV", pal.accent, enabled = hw, onClick = vm::saveSweepCurveAndApply)
+                    GlassMiniButton(stringResource(R.string.sweep_btn_apply_uv), pal.accent, enabled = hw, onClick = vm::saveSweepCurveAndApply)
                 }
                 if (sw.logLines.isNotEmpty()) {
-                    GlassMiniButton("Copiar log", pal.inkPrimary, onClick = copyLog)
-                    GlassMiniButton("Ver log", pal.inkMuted) { showLogModal = true }
+                    GlassMiniButton(stringResource(R.string.sweep_btn_copy_log), pal.inkPrimary, onClick = copyLog)
+                    GlassMiniButton(stringResource(R.string.sweep_btn_view_log), pal.inkMuted) { showLogModal = true }
                 }
             }
         }
@@ -234,14 +233,14 @@ internal fun AutoSweepFrostedPane(
         if (sw.results.isNotEmpty()) {
             FrostedSurface(modifier = Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("RESULTADO · ${sw.results.size} CLOCKS", style = CardTitleStyle, color = pal.inkMuted)
-                    Text("mV (passos)", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim)
+                    Text(stringResource(R.string.sweep_result_title, sw.results.size), style = CardTitleStyle, color = pal.inkMuted)
+                    Text(stringResource(R.string.sweep_result_unit), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim)
                 }
                 Spacer(Modifier.height(6.dp))
                 sw.results.chunked(2).forEach { rowItems ->
                     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         rowItems.forEach { r ->
-                            val failed = r.status.startsWith("falhou")
+                            val failed = r.failedRender || r.status.startsWith("falhou")
                             Row(
                                 modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(pal.track).padding(horizontal = 8.dp, vertical = 5.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -265,15 +264,15 @@ internal fun AutoSweepFrostedPane(
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LegendDot("validado 3D", pal.accent2)
-                    LegendDot("só Fase 1", pal.accent)
-                    if (sw.results.any { it.status.startsWith("falhou") }) LegendDot("voltou à fábrica", pal.warn)
+                    LegendDot(stringResource(R.string.sweep_legend_3d), pal.accent2)
+                    LegendDot(stringResource(R.string.sweep_legend_p1), pal.accent)
+                    if (sw.results.any { it.failedRender || it.status.startsWith("falhou") }) LegendDot(stringResource(R.string.sweep_legend_reverted), pal.warn)
                 }
             }
         } else {
             FrostedSurface(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    "Iniciar mede os clocks da GPU; no fim, \"Aplicar UV\" testa a curva por 15 s e só salva se você confirmar.",
+                    stringResource(R.string.sweep_empty_hint),
                     fontSize = 12.sp,
                     color = pal.inkMuted
                 )
@@ -286,11 +285,11 @@ internal fun AutoSweepFrostedPane(
 
     DryIceMorphOverlay(
         visible = showLogModal,
-        title = "LOG DE ANÁLISE",
-        subtitle = "Auto-Sweep CLDVFS + 3D",
+        title = stringResource(R.string.sweep_log_modal_title),
+        subtitle = stringResource(R.string.sweep_log_modal_subtitle),
         onDismiss = { showLogModal = false },
         actions = {
-            GlassMiniButton("Copiar log", pal.accent2) {
+            GlassMiniButton(stringResource(R.string.sweep_btn_copy_log), pal.accent2) {
                 copyLog()
                 showLogModal = false
             }
@@ -361,7 +360,7 @@ internal fun AdvancedVoltagePane(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            "MANUAL · $dom ($modifiedCount/${pts.size})",
+                            stringResource(R.string.adv_header, dom, modifiedCount, pts.size),
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp,
                             letterSpacing = 1.2.sp,
@@ -369,30 +368,31 @@ internal fun AdvancedVoltagePane(
                         )
                         InfoChip(expanded = showAdvInfo, warning = isCpu) { showAdvInfo = !showAdvInfo }
                     }
-                    GlassMiniButton("Ler fvmap", pal.inkPrimary, enabled = hw) { vm.loadFvmap() }
+                    GlassMiniButton(stringResource(R.string.adv_btn_read_fvmap), pal.inkPrimary, enabled = hw) { vm.loadFvmap() }
                 }
                 if (fvmapStatus.isNotBlank()) {
-                    Text("fvmap: ${fvmapStatus}", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("fvmap: $fvmapStatus", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (pendingDomains.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         Box(modifier = Modifier.size(6.dp).background(pal.warn))
                         Text(
-                            if (anyNegative) "Pendente em ${pendingDomains.joinToString(", ")}: toque em Aplicar (15s)"
-                            else "Rascunho zerado em ${pendingDomains.joinToString(", ")}: toque em Fábrica",
+                            stringResource(
+                                if (anyNegative) R.string.adv_pending_apply else R.string.adv_pending_stock,
+                                pendingDomains.joinToString(", ")
+                            ),
                             fontSize = 11.5.sp,
                             color = pal.warn
                         )
                     }
                 }
                 InfoBubbleSection(
-                    tag = if (isCpu) "CUIDADO CPU" else "FVMAP GPU",
+                    tag = stringResource(if (isCpu) R.string.adv_info_tag_cpu else R.string.adv_info_tag_gpu),
                     explanation = if (isCpu) {
-                        "Ajuste direto na fvmap da CPU (6,25 mV/passo). Travado em -${HardwareSpec.CPU_UV_HARD_CAP} passos por segurança; nunca reaplicado no boot."
+                        stringResource(R.string.adv_info_cpu, HardwareSpec.CPU_UV_HARD_CAP)
                     } else {
-                        "Ajuste ponto a ponto na fvmap da GPU (6,25 mV/passo, piso 450 mV). Arma te_gguard automaticamente ao aplicar. " +
-                            "\"Salvar curva.txt\" torna o ajuste a sua curva de undervolt (Painel e boot)."
+                        stringResource(R.string.adv_info_gpu)
                     },
                     expanded = showAdvInfo,
                     onClose = { showAdvInfo = false }
@@ -401,7 +401,11 @@ internal fun AdvancedVoltagePane(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = unlockCpuCap, onCheckedChange = { unlockCpuCap = it })
                         Text(
-                            "Liberar CPU até -${HardwareSpec.CPU_UV_UNLOCKED_CAP} passos (-${"%.1f".format(HardwareSpec.CPU_UV_UNLOCKED_CAP * HardwareSpec.STEP_UV / 1000.0)} mV)",
+                            stringResource(
+                                R.string.adv_unlock_cpu,
+                                HardwareSpec.CPU_UV_UNLOCKED_CAP,
+                                HardwareSpec.CPU_UV_UNLOCKED_CAP * HardwareSpec.STEP_UV / 1000.0
+                            ),
                             fontSize = 11.5.sp,
                             color = pal.warn
                         )
@@ -409,17 +413,17 @@ internal fun AdvancedVoltagePane(
                 }
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GlassMiniButton("-1 todos", pal.accent, enabled = pts.isNotEmpty()) { vm.shiftManualDomainAll(dom, -1, maxDropCap) }
-                    GlassMiniButton("+1 todos", pal.inkPrimary, enabled = pts.isNotEmpty()) { vm.shiftManualDomainAll(dom, +1, maxDropCap) }
-                    GlassMiniButton("Zerar $dom", pal.inkMuted, enabled = pts.isNotEmpty()) { vm.resetManualDomain(dom) }
+                    GlassMiniButton(stringResource(R.string.adv_btn_minus_all), pal.accent, enabled = pts.isNotEmpty()) { vm.shiftManualDomainAll(dom, -1, maxDropCap) }
+                    GlassMiniButton(stringResource(R.string.adv_btn_plus_all), pal.inkPrimary, enabled = pts.isNotEmpty()) { vm.shiftManualDomainAll(dom, +1, maxDropCap) }
+                    GlassMiniButton(stringResource(R.string.adv_btn_zero_domain, dom), pal.inkMuted, enabled = pts.isNotEmpty()) { vm.resetManualDomain(dom) }
                 }
                 Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GlassMiniButton("Aplicar (15s)", pal.accent2, enabled = hw && anyNegative, onClick = vm::applyManualCurves)
+                    GlassMiniButton(stringResource(R.string.adv_btn_apply_15s), pal.accent2, enabled = hw && anyNegative, onClick = vm::applyManualCurves)
                     if (!isCpu) {
-                        GlassMiniButton("Salvar curva.txt", pal.accent, enabled = hw && pts.size == HardwareSpec.GPU_LEVELS, onClick = vm::saveManualG3dToCurvaTxt)
+                        GlassMiniButton(stringResource(R.string.adv_btn_save_curva), pal.accent, enabled = hw && pts.size == HardwareSpec.GPU_LEVELS, onClick = vm::saveManualG3dToCurvaTxt)
                     }
-                    GlassMiniButton("Fábrica", pal.danger, enabled = hw, onClick = vm::revertManualAll)
+                    GlassMiniButton(stringResource(R.string.adv_btn_stock), pal.danger, enabled = hw, onClick = vm::revertManualAll)
                 }
             }
         }
@@ -428,12 +432,12 @@ internal fun AdvancedVoltagePane(
                 FrostedSurface(modifier = Modifier.fillMaxWidth()) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (busy) "Lendo a fvmap..." else "fvmap não carregada",
+                            stringResource(if (busy) R.string.adv_reading_fvmap else R.string.adv_fvmap_not_loaded),
                             fontSize = 12.sp,
                             color = pal.inkMuted,
                             modifier = Modifier.weight(1f)
                         )
-                        GlassMiniButton("Ler ao vivo", pal.accent, enabled = hw) { vm.loadFvmap() }
+                        GlassMiniButton(stringResource(R.string.adv_btn_read_live), pal.accent, enabled = hw) { vm.loadFvmap() }
                     }
                 }
             }
@@ -451,7 +455,7 @@ internal fun AdvancedVoltagePane(
                             Text(
                                 if (d == 0) "${"%.2f".format(p.origUv / 1000.0)} mV"
                                 else "${"%.2f".format(p.origUv / 1000.0)} → ${"%.2f".format(targetUv / 1000.0)} mV ($d)" +
-                                    if (d != liveD) " · kernel $liveD" else "",
+                                    if (d != liveD) stringResource(R.string.adv_kernel_delta, liveD) else "",
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 10.5.sp,
                                 color = when {

@@ -34,11 +34,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.exyvolt.app.R
 import com.exyvolt.app.ui.theme.ExyVoltTheme
 import com.exyvolt.app.ui.theme.LocalExyPalette
 
@@ -120,9 +122,9 @@ fun ExyVoltApp(state: KernelUiState, vm: KernelViewModel) {
                 val onDashboard = !state.showSettings && state.tab == MainTab.DASHBOARD
                 FrostedHeaderBar(
                     title = when {
-                        state.showSettings -> "CONFIGURAÇÕES"
+                        state.showSettings -> stringResource(R.string.header_settings)
                         onDashboard -> "EXYVOLT"
-                        else -> state.tab.label.uppercase()
+                        else -> stringResource(state.tab.labelRes).uppercase()
                     },
                     showStage = onDashboard,
                     rootAvailable = state.rootGranted || !state.rootChecked,
@@ -202,7 +204,7 @@ fun ExyVoltApp(state: KernelUiState, vm: KernelViewModel) {
                     Text(pending.detail, fontSize = 13.sp, color = pal.inkMuted)
                     PixelProgressBar(progress = pending.secondsLeft / 15f, color = pal.warn)
                     Text(
-                        text = "Reversão automática em ${pending.secondsLeft}s",
+                        text = stringResource(R.string.confirm_auto_revert, pending.secondsLeft),
                         color = pal.warn,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp
@@ -211,12 +213,12 @@ fun ExyVoltApp(state: KernelUiState, vm: KernelViewModel) {
             },
             confirmButton = {
                 TextButton(onClick = vm::acceptPendingConfirm) {
-                    Text("MANTER", color = pal.accent, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.confirm_keep), color = pal.accent, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = vm::revertPendingNow) {
-                    Text("REVERTER", color = pal.danger)
+                    Text(stringResource(R.string.confirm_revert), color = pal.danger)
                 }
             }
         )

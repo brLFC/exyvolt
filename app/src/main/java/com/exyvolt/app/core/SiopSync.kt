@@ -127,4 +127,25 @@ object SiopSync {
             else -> "SIOP religado na hora: o SDHMS reiniciou com os limites dele."
         }
     }
+
+    /** Localized [CoreText] equivalent of [message] for user-facing banners. */
+    fun uiMessage(disable: Boolean?, r: Restart): CoreText {
+        val off = r.fileExists
+        return when {
+            r.oldPid.isEmpty() -> CoreText.Res(if (off) CoreTextKey.SIOP_OFF_SDHMS_STOPPED else CoreTextKey.SIOP_ON_SDHMS_STOPPED)
+            !r.restarted -> CoreText.Res(if (off) CoreTextKey.SIOP_OFF_SDHMS_TIMEOUT else CoreTextKey.SIOP_ON_SDHMS_TIMEOUT)
+            off -> if (r.chargeStillLimited) {
+                CoreText.Joined(
+                    listOf(
+                        CoreText.Res(CoreTextKey.SIOP_OFF_IMMEDIATE),
+                        CoreText.Res(CoreTextKey.SIOP_CHARGE_STILL_LIMITED, r.siopLevel.orEmpty())
+                    )
+                )
+            } else {
+                CoreText.Res(CoreTextKey.SIOP_OFF_IMMEDIATE)
+            }
+            disable == null -> CoreText.Res(CoreTextKey.SIOP_SDHMS_RESTARTED_ON)
+            else -> CoreText.Res(CoreTextKey.SIOP_ON_IMMEDIATE)
+        }
+    }
 }

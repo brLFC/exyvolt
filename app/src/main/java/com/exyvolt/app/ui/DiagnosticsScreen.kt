@@ -26,37 +26,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.exyvolt.app.R
 import com.exyvolt.app.core.BatteryDetails
-import com.exyvolt.app.core.ChipProfiles
 import com.exyvolt.app.core.RailReading
 import com.exyvolt.app.ui.theme.LocalExyPalette
 import kotlin.math.abs
-
-internal fun batteryStatusPt(raw: String?): String = when (raw?.trim()) {
-    null, "", "-" -> "-"
-    "Charging" -> "carregando"
-    "Discharging" -> "descarregando"
-    "Full" -> "cheia"
-    "Not charging" -> "sem carga"
-    "Unknown" -> "desconhecido"
-    else -> raw.trim()
-}
-
-internal fun batteryHealthPt(raw: String?): String = when (raw?.trim()) {
-    null, "" -> "-"
-    "Good" -> "boa"
-    "Overheat" -> "superaquecida"
-    "Cold" -> "fria"
-    "Over voltage" -> "sobretensão"
-    "Dead" -> "defeituosa"
-    "Unspecified failure" -> "falha"
-    else -> raw.trim().lowercase()
-}
 
 /**
  * Diagnostics tab:
@@ -68,7 +48,7 @@ internal fun batteryHealthPt(raw: String?): String = when (raw?.trim()) {
 internal fun InstrumentDiagnostics(state: KernelUiState, vm: KernelViewModel) {
     Column(modifier = Modifier.fillMaxSize()) {
         FrostedSegmentedRow(
-            items = DiagSubTab.entries.map { it.label },
+            items = DiagSubTab.entries.map { stringResource(it.labelRes) },
             selectedIndex = state.diagSubTab.ordinal,
             onSelect = { vm.selectDiagSubTab(DiagSubTab.entries[it]) }
         )
@@ -113,37 +93,41 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
         item {
             FrostedSurface(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("TÉRMICO E CARGA", style = CardTitleStyle, color = pal.accent2)
+                    Text(stringResource(R.string.diag_thermal_charge_title), style = CardTitleStyle, color = pal.accent2)
                     InfoChip(expanded = showSwitchInfo) { showSwitchInfo = !showSwitchInfo }
                 }
                 InfoBubbleSection(
-                    tag = "SIOP · PAUSA DE CARGA",
-                    explanation = "SIOP é o térmico da Samsung, no app SDHMS (ssrm.disable). Desligado, saem os limites que ele põe na CPU, " +
-                        "GPU e NPU, o limite térmico do modem e o do brilho; o térmico do kernel (~90 °C na GPU) e o AFM continuam ativos. " +
-                        "O SDHMS só lê a escolha ao abrir, então o switch o reinicia e vale na hora. A pausa de carga (batt_slate_mode) " +
-                        "deixa o aparelho no cabo sem carregar a bateria e não persiste no boot.",
+                    tag = stringResource(R.string.diag_siop_tag),
+                    explanation = stringResource(R.string.diag_siop_info),
                     expanded = showSwitchInfo,
                     onClose = { showSwitchInfo = false }
                 )
                 val siopOn = t?.siopDisabled != true
-                val siopSub = when {
-                    state.siopPending -> "pendente: o SDHMS ainda usa o SIOP"
-                    siopOn -> "limites do SDHMS ativos"
-                    else -> "só o térmico do kernel"
-                }
+                val siopSub = stringResource(
+                    when {
+                        state.siopPending -> R.string.diag_siop_sub_pending
+                        siopOn -> R.string.diag_siop_sub_on
+                        else -> R.string.diag_siop_sub_off
+                    }
+                )
                 LabeledSwitchRow("SIOP", siopSub, siopOn, hw) { vm.setSiopEnabled(it) }
                 if (state.siopPending) {
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "Desligado depois que o SDHMS abriu: reiniciá-lo aplica agora.",
+                            stringResource(R.string.diag_siop_pending_hint),
                             modifier = Modifier.weight(1f),
                             fontSize = 10.5.sp,
                             color = pal.warn
                         )
-                        GlassMiniButton("Aplicar agora", pal.accent2, enabled = hw, onClick = vm::restartSdhms)
+                        GlassMiniButton(stringResource(R.string.diag_siop_apply_now), pal.accent2, enabled = hw, onClick = vm::restartSdhms)
                     }
                 }
-                LabeledSwitchRow("Pausa de carga", "bateria em espera no cabo", t?.batterySlateMode == true, hw) { vm.setBatterySlateMode(it) }
+                LabeledSwitchRow(
+                    stringResource(R.string.diag_charge_pause_label),
+                    stringResource(R.string.diag_charge_pause_sub),
+                    t?.batterySlateMode == true,
+                    hw
+                ) { vm.setBatterySlateMode(it) }
             }
         }
 
@@ -159,12 +143,12 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("TRILHOS PMIC", style = CardTitleStyle, color = pal.accent2)
+                        Text(stringResource(R.string.diag_rails_title), style = CardTitleStyle, color = pal.accent2)
                         Text(
                             when {
-                                state.rails.isNotEmpty() -> "${state.rails.size} trilhos"
-                                railsOpen && state.busy -> "Lendo…"
-                                else -> "Toque para ler (te_rail)"
+                                state.rails.isNotEmpty() -> stringResource(R.string.diag_rails_count, state.rails.size)
+                                railsOpen && state.busy -> stringResource(R.string.diag_rails_reading)
+                                else -> stringResource(R.string.diag_rails_tap)
                             },
                             fontSize = 11.sp,
                             color = pal.inkMuted
@@ -175,9 +159,12 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
                 if (railsOpen && state.rails.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        GlassMiniButton("Ler de novo", pal.accent2, enabled = hw, onClick = vm::loadRails)
+                        GlassMiniButton(stringResource(R.string.diag_rails_reread), pal.accent2, enabled = hw, onClick = vm::loadRails)
                         if (state.rails.size > primaryRails.size && primaryRails.isNotEmpty()) {
-                            GlassMiniButton(if (showAllRails) "Principais" else "Todos (${state.rails.size})", pal.inkMuted) { showAllRails = !showAllRails }
+                            GlassMiniButton(
+                                if (showAllRails) stringResource(R.string.diag_rails_primary) else stringResource(R.string.diag_rails_all, state.rails.size),
+                                pal.inkMuted
+                            ) { showAllRails = !showAllRails }
                         }
                     }
                 }
@@ -190,11 +177,11 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
         // Thermal sensors grid: three per row, colored by temperature.
         item {
             FrostedSurface(modifier = Modifier.fillMaxWidth()) {
-                Text("SENSORES TÉRMICOS", style = CardTitleStyle, color = pal.inkMuted)
+                Text(stringResource(R.string.diag_thermals_title), style = CardTitleStyle, color = pal.inkMuted)
                 Spacer(Modifier.height(6.dp))
                 val thermals = t?.thermalsC.orEmpty()
                 if (thermals.isEmpty()) {
-                    Text(if (state.rootGranted) "Lendo sensores…" else "Sem acesso root.", fontSize = 12.sp, color = pal.inkDim)
+                    Text(stringResource(if (state.rootGranted) R.string.diag_thermals_reading else R.string.no_root_period), fontSize = 12.sp, color = pal.inkDim)
                 }
                 thermals.entries.chunked(3).forEach { row ->
                     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -208,7 +195,7 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
                                 modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(pal.track).padding(horizontal = 8.dp, vertical = 5.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(thermalZoneLabel(zone), fontSize = 10.5.sp, color = pal.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Text(thermalZoneUi(zone), fontSize = 10.5.sp, color = pal.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 Text("%.0f°".format(temp), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, color = col)
                             }
                         }
@@ -219,15 +206,6 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
         }
     }
 }
-
-/** Short label for a thermal zone (kernel type string). */
-internal fun thermalZoneLabel(zone: String): String =
-    ChipProfiles.current.clusters.firstOrNull { it.thermalZone == zone }?.shortLabel ?: when (zone) {
-        "G3D" -> "GPU"
-        "battery" -> "Bateria"
-        "ac" -> "Carreg."
-        else -> zone
-    }
 
 @Composable
 internal fun RailRow(rail: RailReading) {
@@ -249,16 +227,16 @@ internal fun RailRow(rail: RailReading) {
         val maxMv = rail.maxMv
         when {
             minMv != null && maxMv != null ->
-                Text("min ${"%.1f".format(minMv)} · max ${"%.1f".format(maxMv)} mV · frio ${rail.coldInfo ?: "?"}", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkMuted)
+                Text(stringResource(R.string.rail_esca_meta, minMv, maxMv, rail.coldInfo ?: "?"), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkMuted)
             rail.curMv <= 0.0 ->
-                Text("nenhum domínio pedindo tensão", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkMuted)
+                Text(stringResource(R.string.rail_no_requester), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkMuted)
             rail.holder != null && rail.holderOwn ->
-                Text("pedida por ${rail.holder}", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkMuted)
+                Text(stringResource(R.string.rail_requested_by, rail.holder), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkMuted)
             rail.holder != null ->
-                Text("presa pela trava mínima de ${rail.holder}", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.warn)
+                Text(stringResource(R.string.rail_held_by, rail.holder), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.warn)
         }
         if (rail.crossLocks.isNotEmpty()) {
-            Text("trava cruzada: ${rail.crossLocks.joinToString(", ")}", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.warn)
+            Text(stringResource(R.string.rail_cross_lock, rail.crossLocks.joinToString(", ")), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.warn)
         }
     }
 }
@@ -279,11 +257,11 @@ internal fun BatteryDetailCard(state: KernelUiState) {
         val level = b?.levelPct ?: t?.batteryPct?.toIntOrNull()
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("BATERIA", style = CardTitleStyle, color = pal.accent2)
+                Text(stringResource(R.string.bat_card_title), style = CardTitleStyle, color = pal.accent2)
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(level?.let { "$it%" } ?: "-", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 24.sp, color = pal.inkPrimary)
                     Spacer(Modifier.width(8.dp))
-                    Text(batteryStatusPt(b?.status ?: t?.batteryStatus), fontSize = 12.sp, color = pal.inkMuted, modifier = Modifier.padding(bottom = 4.dp))
+                    Text(batteryStatusUi(b?.status ?: t?.batteryStatus), fontSize = 12.sp, color = pal.inkMuted, modifier = Modifier.padding(bottom = 4.dp))
                 }
             }
             val watts = b?.powerNowW?.let { abs(it) } ?: t?.batteryPowerW
@@ -293,42 +271,64 @@ internal fun BatteryDetailCard(state: KernelUiState) {
         PixelProgressBar(progress = ((level ?: 0) / 100f).coerceIn(0.03f, 1f), color = pal.accent)
         Spacer(Modifier.height(6.dp))
         if (b == null) {
-            Text("Lendo os detalhes da bateria…", fontSize = 11.sp, color = pal.inkDim)
+            Text(stringResource(R.string.bat_reading), fontSize = 11.sp, color = pal.inkDim)
             return@FrostedSurface
         }
-        SpecRow("Temperatura · corrente", "${deg(b.tempC)} · ${b.currentNowMa?.let { "${abs(it)} mA" } ?: "-"}")
+        SpecRow(stringResource(R.string.bat_spec_temp_current), "${deg(b.tempC)} · ${b.currentNowMa?.let { "${abs(it)} mA" } ?: "-"}")
         SpecRow(
-            "Saúde",
-            listOfNotNull(batteryHealthPt(b.health), b.capacityPct?.let { "%.1f%% da nominal".format(it) }, b.cycles?.let { "$it ciclos" }).joinToString(" · ")
+            stringResource(R.string.bat_spec_health),
+            listOfNotNull(
+                batteryHealthUi(b.health),
+                b.capacityPct?.let { stringResource(R.string.bat_pct_of_design, it) },
+                b.cycles?.let { stringResource(R.string.bat_cycles, it) }
+            ).joinToString(" · ")
         )
-        ExpandToggleRow("Detalhes", showDetails) { showDetails = !showDetails }
+        ExpandToggleRow(stringResource(R.string.bat_expand_details), showDetails) { showDetails = !showDetails }
         AnimatedVisibility(visible = showDetails) {
             Column {
-                SpecRow("Restante", mah(b.remainingMah))
-                SpecRow("Potência média", b.powerAvgW?.let { "%.2f W".format(abs(it)) } ?: "-")
-                SpecRow("Corrente média", b.currentAvgMa?.let { "${abs(it)} mA" } ?: "-")
-                SpecRow("Tensão", "${volts(b.voltageNowMv)} · média ${volts(b.voltageAvgMv)}")
-                SpecRow("Tensão em repouso", volts(b.ocvMv))
-                SpecRow("Carregador · USB", "${b.chargerTempC?.let { "%.1f".format(it) } ?: "-"} · ${deg(b.usbTempC)}")
-                SpecRow("Carregamento", if (b.chargingType.isNullOrBlank() || b.chargingType == "NONE") "sem carregador" else b.chargingType)
-                SpecRow("Capacidade aprendida", b.learnedFullMah?.let { "%,d mAh".format(it) } ?: "-")
-                SpecRow("Capacidade nominal", mah(b.designMah))
-                SpecRow("ASOC (Samsung)", b.asocPct?.let { "$it%" } ?: "-")
-                SpecRow("Tecnologia", listOfNotNull(b.technology, b.fullVoltageMv?.let { "até %.2f V".format(it / 1000.0) }).joinToString(" · ").ifEmpty { "-" })
+                SpecRow(stringResource(R.string.bat_spec_remaining), mah(b.remainingMah))
+                SpecRow(stringResource(R.string.bat_spec_avg_power), b.powerAvgW?.let { "%.2f W".format(abs(it)) } ?: "-")
+                SpecRow(stringResource(R.string.bat_spec_avg_current), b.currentAvgMa?.let { "${abs(it)} mA" } ?: "-")
+                SpecRow(stringResource(R.string.bat_spec_voltage), stringResource(R.string.bat_voltage_with_avg, volts(b.voltageNowMv), volts(b.voltageAvgMv)))
+                SpecRow(stringResource(R.string.bat_spec_ocv), volts(b.ocvMv))
+                SpecRow(stringResource(R.string.bat_spec_charger_usb), "${b.chargerTempC?.let { "%.1f".format(it) } ?: "-"} · ${deg(b.usbTempC)}")
+                SpecRow(
+                    stringResource(R.string.bat_spec_charging),
+                    if (b.chargingType.isNullOrBlank() || b.chargingType == "NONE") stringResource(R.string.bat_no_charger) else b.chargingType
+                )
+                SpecRow(stringResource(R.string.bat_spec_learned_cap), b.learnedFullMah?.let { "%,d mAh".format(it) } ?: "-")
+                SpecRow(stringResource(R.string.bat_spec_design_cap), mah(b.designMah))
+                SpecRow(stringResource(R.string.bat_spec_asoc), b.asocPct?.let { "$it%" } ?: "-")
+                SpecRow(
+                    stringResource(R.string.bat_spec_tech),
+                    listOfNotNull(b.technology, b.fullVoltageMv?.let { stringResource(R.string.bat_up_to_v, it / 1000.0) }).joinToString(" · ").ifEmpty { "-" }
+                )
                 val h = b.history
                 if (h != null) {
-                    ExpandToggleRow("Histórico desde a fabricação", showHistory) { showHistory = !showHistory }
+                    ExpandToggleRow(stringResource(R.string.bat_expand_history), showHistory) { showHistory = !showHistory }
                     if (showHistory) {
-                        fun times(v: Int?) = v?.let { if (it == 1) "1 vez" else "%,d vezes".format(it) } ?: "-"
-                        SpecRow("Cargas até 100%", "${h.fullCharges ?: "-"}${h.todayFullCharges?.let { " · hoje $it" }.orEmpty()}")
-                        SpecRow("Conexões", "${h.wiredConnections?.let { "%,d".format(it) } ?: "-"} cabo · ${h.wirelessConnections ?: "-"} sem fio")
-                        SpecRow("Temperatura mín. · máx.", "${h.tempMinC?.let { "%.1f".format(it) } ?: "-"} · ${deg(h.tempMaxC)}")
-                        SpecRow("Máxima carregando", deg(h.chargingTempMaxC))
-                        h.todayTempMaxC?.let { SpecRow("Máxima hoje", deg(it)) }
-                        SpecRow("Carga limitada por calor", times(h.heatLimited))
-                        SpecRow("Carga cortada por calor", times(h.overheatStops))
-                        SpecRow("Carregador fora da faixa", times(h.inputVoltageFaults))
-                        SpecRow("Alertas de tensão baixa", times(h.lowVoltageAlerts))
+                        val oneTime = stringResource(R.string.bat_times_one)
+                        val manyTimesFmt = stringResource(R.string.bat_times_many)
+                        fun times(v: Int?) = v?.let { if (it == 1) oneTime else manyTimesFmt.format(it) } ?: "-"
+                        SpecRow(
+                            stringResource(R.string.bat_hist_full_charges),
+                            "${h.fullCharges ?: "-"}${h.todayFullCharges?.let { stringResource(R.string.bat_hist_today, it) }.orEmpty()}"
+                        )
+                        SpecRow(
+                            stringResource(R.string.bat_hist_connections),
+                            stringResource(
+                                R.string.bat_hist_connections_val,
+                                h.wiredConnections?.let { "%,d".format(it) } ?: "-",
+                                h.wirelessConnections?.toString() ?: "-"
+                            )
+                        )
+                        SpecRow(stringResource(R.string.bat_hist_temp_minmax), "${h.tempMinC?.let { "%.1f".format(it) } ?: "-"} · ${deg(h.tempMaxC)}")
+                        SpecRow(stringResource(R.string.bat_hist_max_charging), deg(h.chargingTempMaxC))
+                        h.todayTempMaxC?.let { SpecRow(stringResource(R.string.bat_hist_max_today), deg(it)) }
+                        SpecRow(stringResource(R.string.bat_hist_heat_limited), times(h.heatLimited))
+                        SpecRow(stringResource(R.string.bat_hist_overheat_stops), times(h.overheatStops))
+                        SpecRow(stringResource(R.string.bat_hist_input_faults), times(h.inputVoltageFaults))
+                        SpecRow(stringResource(R.string.bat_hist_low_volt), times(h.lowVoltageAlerts))
                     }
                 }
             }

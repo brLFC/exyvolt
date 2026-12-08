@@ -30,10 +30,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.exyvolt.app.R
 import com.exyvolt.app.core.ExynosChips
 import com.exyvolt.app.core.KernelRepository.KernelModuleTest
 import com.exyvolt.app.core.ModuleOutput
@@ -52,7 +54,7 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
     // Installed root manager (requires manifest <queries> visibility on Android 11+).
     val manager = remember { ROOT_MANAGERS.firstOrNull { ctx.packageManager.getLaunchIntentForPackage(it.pkg) != null } }
     val report = state.adaptReport
-    val unsupported = report?.unsupportedReason
+    val unsupported = report?.unsupportedReasonUi?.resolve()
     val modsOk = state.adaptedCount >= state.totalModules
     val tests = state.kernelTest
     val rejected = tests.orEmpty().filter { it.status == KernelModuleTest.Status.REJECTED }
@@ -78,7 +80,7 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
                 PixelGlacierGlyph(modifier = Modifier.size(32.dp), tint = pal.accent, centerTint = pal.accent2)
                 Column {
                     Text("EXYVOLT", fontFamily = FontFamily.Monospace, fontSize = 11.sp, letterSpacing = 2.4.sp, color = pal.accent2)
-                    Text("Olá! Vamos começar", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = pal.inkPrimary)
+                    Text(stringResource(R.string.welcome_title), fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = pal.inkPrimary)
                 }
             }
         }
@@ -94,20 +96,20 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
                 // 1 · Root
                 CheckLine(
                     n = 1,
-                    title = "Acesso root",
+                    title = stringResource(R.string.welcome_check_root),
                     status = when {
-                        state.rootGranted -> "ok"
-                        state.rootWatching -> "aguardando"
-                        else -> "pendente"
+                        state.rootGranted -> stringResource(R.string.welcome_status_ok)
+                        state.rootWatching -> stringResource(R.string.welcome_status_waiting)
+                        else -> stringResource(R.string.welcome_status_pending)
                     },
                     ok = state.rootGranted
                 )
                 if (!state.rootGranted) {
                     Text(
                         when {
-                            manager != null && !manager.grantsInManager -> "Toque em Conceder e aceite o pedido do ${manager.name}."
-                            manager != null -> "Libere o ExyVolt em ${manager.name} › Superusuário e volte: o app detecta sozinho."
-                            else -> "Libere o ExyVolt no seu gerenciador root e volte: o app detecta sozinho."
+                            manager != null && !manager.grantsInManager -> stringResource(R.string.welcome_root_hint_popup, manager.name)
+                            manager != null -> stringResource(R.string.welcome_root_hint_manager, manager.name)
+                            else -> stringResource(R.string.welcome_root_hint_generic)
                         },
                         fontSize = 11.5.sp,
                         lineHeight = 15.sp,
@@ -116,16 +118,16 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
                     Spacer(Modifier.height(6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         GlassMiniButton(
-                            if (manager != null && !manager.grantsInManager) "Conceder" else "Verificar agora",
+                            stringResource(if (manager != null && !manager.grantsInManager) R.string.action_grant else R.string.welcome_action_check_now),
                             pal.accent,
                             enabled = !state.busy,
                             onClick = vm::requestRootFromWelcome
                         )
                         if (manager != null) {
-                            GlassMiniButton("Abrir ${manager.name}", pal.warn) {
+                            GlassMiniButton(stringResource(R.string.welcome_action_open_manager, manager.name), pal.warn) {
                                 val intent = ctx.packageManager.getLaunchIntentForPackage(manager.pkg)
                                 val opened = intent != null && runCatching { ctx.startActivity(intent) }.isSuccess
-                                if (!opened) vm.showError("Não consegui abrir o ${manager.name}. Abra-o e libere o ExyVolt em Superusuário.")
+                                if (!opened) vm.showError(ctx.getString(R.string.welcome_err_open_manager, manager.name))
                             }
                         }
                     }
@@ -135,10 +137,10 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
                 // 2 · Modules adapted for the running kernel
                 CheckLine(
                     n = 2,
-                    title = "Módulos",
+                    title = stringResource(R.string.welcome_check_modules),
                     status = when {
-                        unsupported != null -> "sem suporte"
-                        step == "Adaptando módulos" -> "adaptando"
+                        unsupported != null -> stringResource(R.string.welcome_status_unsupported)
+                        step is WelcomeStep.Adapting -> stringResource(R.string.welcome_status_adapting)
                         else -> "${state.adaptedCount}/${state.totalModules}"
                     },
                     ok = modsOk && unsupported == null
@@ -146,16 +148,22 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
                 Spacer(Modifier.height(8.dp))
 
                 // 3 · Kernel loads and unloads each module (read-only)
+                val stepStatus = when (step) {
+                    null, is WelcomeStep.Adapting -> null
+                    is WelcomeStep.Preparing -> stringResource(R.string.welcome_step_preparing).lowercase()
+                    is WelcomeStep.Testing -> stringResource(R.string.welcome_step_testing).lowercase()
+                    is WelcomeStep.Unloading -> stringResource(R.string.welcome_step_unloading, step.modules.joinToString(", ")).lowercase()
+                }
                 CheckLine(
                     n = 3,
-                    title = "Teste no kernel",
+                    title = stringResource(R.string.welcome_check_kernel_test),
                     status = when {
-                        step != null && step != "Adaptando módulos" -> step.lowercase()
-                        state.modulesVerified -> "aceito"
-                        rejected.isNotEmpty() -> "recusado"
-                        skipped.isNotEmpty() -> "incompleto"
-                        state.testInterrupted -> "interrompido"
-                        else -> "pendente"
+                        stepStatus != null -> stepStatus
+                        state.modulesVerified -> stringResource(R.string.welcome_status_accepted)
+                        rejected.isNotEmpty() -> stringResource(R.string.welcome_status_rejected)
+                        skipped.isNotEmpty() -> stringResource(R.string.welcome_status_incomplete)
+                        state.testInterrupted -> stringResource(R.string.welcome_status_interrupted)
+                        else -> stringResource(R.string.welcome_status_pending)
                     },
                     ok = state.modulesVerified
                 )
@@ -181,36 +189,41 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
         if (blocked) {
             item {
                 FrostedSurface(modifier = Modifier.fillMaxWidth()) {
-                    Text("APARELHO AINDA NÃO LIBERADO", style = CardTitleStyle, color = pal.warn)
+                    Text(stringResource(R.string.welcome_blocked_title), style = CardTitleStyle, color = pal.warn)
                     Spacer(Modifier.height(4.dp))
                     val why = when {
-                        unsupported != null -> "Sem conjunto de módulos para este chip ou kernel: $unsupported."
-                        rejected.isNotEmpty() -> "O kernel recusou ${rejected.joinToString(", ") { it.module }}: ${rejected.first().detail}"
+                        unsupported != null -> stringResource(R.string.welcome_blocked_unsupported, unsupported)
+                        rejected.isNotEmpty() -> stringResource(
+                            R.string.welcome_blocked_rejected,
+                            rejected.joinToString(", ") { it.module },
+                            rejected.first().detailUi.resolve()
+                        )
                         skipped.isNotEmpty() && state.legacyGpuModules.isNotEmpty() ->
-                            "${state.legacyGpuModules.joinToString(", ")} (outra ferramenta) está carregado e impede o teste do te_curve e do te_gguard."
-                        skipped.isNotEmpty() -> skipped.joinToString(" ") { "${it.module}: ${it.detail}." }
-                        state.testInterrupted ->
-                            "O último teste não terminou${state.testInterruptedModule?.let { " (na carga do $it)" }.orEmpty()}: " +
-                                "o aparelho reiniciou ou o app fechou no meio. Gere o log antes de testar de novo."
-                        else -> "O Auto-Adapt não preparou todos os módulos${report?.let { ": " + it.summary() } ?: "."}"
+                            stringResource(R.string.welcome_blocked_legacy, state.legacyGpuModules.joinToString(", "))
+                        skipped.isNotEmpty() -> skipped.map { "${it.module}: ${it.detailUi.resolve()}." }.joinToString(" ")
+                        state.testInterrupted -> {
+                            val modSuffix = state.testInterruptedModule?.let { stringResource(R.string.welcome_blocked_interrupted_mod, it) }.orEmpty()
+                            stringResource(R.string.welcome_blocked_interrupted, modSuffix)
+                        }
+                        else -> stringResource(R.string.welcome_blocked_adapt_failed, report?.let { ": " + it.summaryUi().resolve() } ?: ".")
                     }
                     Text(why, fontSize = 12.sp, lineHeight = 16.sp, color = pal.inkPrimary)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "O log de suporte junta chip, kernel e o que os módulos precisam, sem dados pessoais. Envie para o desenvolvedor.",
+                        stringResource(R.string.welcome_support_hint),
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
                         color = pal.inkMuted
                     )
                     Spacer(Modifier.height(8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        GlassMiniButton("Gerar log de suporte", pal.accent2, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
+                        GlassMiniButton(stringResource(R.string.welcome_btn_support_log), pal.accent2, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
                         if (skipped.isNotEmpty() && state.legacyGpuModules.isNotEmpty()) {
-                            GlassMiniButton("Descarregar e testar", pal.warn, enabled = !state.busy && state.rootGranted, onClick = vm::unloadLegacyAndRetest)
+                            GlassMiniButton(stringResource(R.string.welcome_btn_unload_retest), pal.warn, enabled = !state.busy && state.rootGranted, onClick = vm::unloadLegacyAndRetest)
                         }
                         if (unsupported == null) {
                             GlassMiniButton(
-                                if (state.testInterrupted) "Testar de novo" else "Tentar de novo",
+                                stringResource(if (state.testInterrupted) R.string.welcome_btn_test_again else R.string.welcome_btn_try_again),
                                 pal.accent,
                                 enabled = !state.busy && state.rootGranted,
                                 onClick = vm::runWelcomeAutoAdapt
@@ -224,11 +237,10 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
         if (validation && tests != null && !blocked) {
             item {
                 FrostedSurface(modifier = Modifier.fillMaxWidth(), highlighted = true) {
-                    Text("VALIDAÇÃO DO ${chip.uppercase()}", style = CardTitleStyle, color = pal.accent2)
+                    Text(stringResource(R.string.welcome_validation_title, chip.uppercase()), style = CardTitleStyle, color = pal.accent2)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Os módulos deste chip são novos. Nesta versão eles só leem: a tabela de tensões, os grupos ASV " +
-                            "e a guarda da GPU, sem gravar nada. O resto do app abre depois que o desenvolvedor conferir o log.",
+                        stringResource(R.string.welcome_validation_body),
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
                         color = pal.inkPrimary
@@ -238,7 +250,7 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
                         // Loaded and read (checkmark); te_curve table validation may still flag (!).
                         val mark = if (t.module == "te_curve" && t.params.isNotEmpty() && !ModuleOutput.curveValidated(t.params)) "!" else "✓"
                         Text(
-                            "$mark ${t.module.removePrefix("te_")}: ${t.summary ?: t.detail}",
+                            "$mark ${t.module.removePrefix("te_")}: ${(t.summaryUi ?: t.detailUi).resolve()}",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.5.sp,
                             lineHeight = 14.sp,
@@ -247,15 +259,15 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Gere o log de suporte e envie para o desenvolvedor: ele já leva o que os módulos leram, sem dados pessoais.",
+                        stringResource(R.string.welcome_validation_hint),
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
                         color = pal.inkMuted
                     )
                     Spacer(Modifier.height(8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        GlassMiniButton("Gerar log de suporte", pal.accent2, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
-                        GlassMiniButton("Testar de novo", pal.accent, enabled = !state.busy && state.rootGranted, onClick = vm::runWelcomeAutoAdapt)
+                        GlassMiniButton(stringResource(R.string.welcome_btn_support_log), pal.accent2, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
+                        GlassMiniButton(stringResource(R.string.welcome_btn_test_again), pal.accent, enabled = !state.busy && state.rootGranted, onClick = vm::runWelcomeAutoAdapt)
                     }
                 }
             }
@@ -269,13 +281,15 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
                 onClick = if (enabled) vm::completeOnboarding else null
             ) {
                 Text(
-                    text = when {
-                        state.canEnterApp -> "ENTRAR"
-                        state.onboardingFromSettings -> "VOLTAR"
-                        blocked -> "ENTRADA BLOQUEADA"
-                        validation -> "SÓ VALIDAÇÃO NESTE CHIP"
-                        else -> "AGUARDANDO AS CHECAGENS"
-                    },
+                    text = stringResource(
+                        when {
+                            state.canEnterApp -> R.string.welcome_cta_enter
+                            state.onboardingFromSettings -> R.string.welcome_cta_back
+                            blocked -> R.string.welcome_cta_blocked
+                            validation -> R.string.welcome_cta_validation
+                            else -> R.string.welcome_cta_waiting
+                        }
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     fontFamily = FontFamily.Monospace,
@@ -304,19 +318,22 @@ private fun CheckLine(n: Int, title: String, status: String, ok: Boolean) {
 internal fun SupportLogDialog(result: SupportLogResult, onDismiss: () -> Unit) {
     val pal = LocalExyPalette.current
     val ctx = LocalContext.current
+    val shareSubject = stringResource(R.string.support_share_subject)
+    val shareChooser = stringResource(R.string.support_share_chooser)
     AlertDialog(
         containerColor = pal.surfaceCore,
         onDismissRequest = onDismiss,
-        title = { Text("Log de suporte", fontWeight = FontWeight.SemiBold, color = pal.inkPrimary) },
+        title = { Text(stringResource(R.string.support_dialog_title), fontWeight = FontWeight.SemiBold, color = pal.inkPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    result.path?.let { "Salvo em $it" } ?: "Não foi salvo em Download (${result.saveError ?: "erro"}). Compartilhe ou copie o texto.",
+                    result.path?.let { stringResource(R.string.support_dialog_saved, it) }
+                        ?: stringResource(R.string.support_dialog_not_saved, result.saveError ?: stringResource(R.string.support_dialog_error_fallback)),
                     fontSize = 12.5.sp,
                     color = if (result.path != null) pal.accent2 else pal.warn
                 )
                 Text(
-                    "${result.text.lines().size} linhas · sem número de série, IMEI, contas ou id único do chip.",
+                    stringResource(R.string.support_dialog_meta, result.text.lines().size),
                     fontSize = 11.5.sp,
                     color = pal.inkMuted
                 )
@@ -327,19 +344,19 @@ internal fun SupportLogDialog(result: SupportLogResult, onDismiss: () -> Unit) {
                 TextButton(onClick = {
                     val send = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, "ExyVolt · log de suporte")
+                        putExtra(Intent.EXTRA_SUBJECT, shareSubject)
                         putExtra(Intent.EXTRA_TEXT, result.text.take(400_000))
                     }
-                    runCatching { ctx.startActivity(Intent.createChooser(send, "Enviar log de suporte")) }
-                }) { Text("COMPARTILHAR", color = pal.accent2, fontWeight = FontWeight.Bold) }
+                    runCatching { ctx.startActivity(Intent.createChooser(send, shareChooser)) }
+                }) { Text(stringResource(R.string.action_share), color = pal.accent2, fontWeight = FontWeight.Bold) }
                 TextButton(onClick = {
                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("ExyVolt · log de suporte", result.text))
-                }) { Text("COPIAR", color = pal.accent) }
+                    cm.setPrimaryClip(ClipData.newPlainText(shareSubject, result.text))
+                }) { Text(stringResource(R.string.action_copy), color = pal.accent) }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("FECHAR", color = pal.inkMuted) }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close), color = pal.inkMuted) }
         }
     )
 }

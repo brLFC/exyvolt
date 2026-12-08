@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.0.3-beta] - 2026-12-08
+
+Full bilingual localization release (`versionCode = 3`), automatically following the Android system locale with English default fallback.
+
+### Added
+- **Bilingual UI & Core Localization (English default + Brazilian Portuguese)**:
+  - Migrated all Android UI screens, components, navigation tabs, ViewModel messages, exported Silicon DNA PNG cards, and pure-Kotlin `core/` runtime status/progress/error messages (`CoreText`) to `res/values/strings.xml` (English default fallback) and `res/values-pt-rBR/strings.xml` (Brazilian Portuguese), backed by automated key and format-specifier parity checks (`StringsParityTest` and `CoreTextTest`).
+  - Declared supported locales in `res/xml/locales_config.xml` so Android automatically matches the system language (falling back to English for unsupported locales) and exposes native Android 14+ per-app language selection in OS App Info.
+
 ## [0.0.2-beta] - 2026-12-08
 
 Multi-SoC parity and porting-diagnostics release (`versionCode = 2`), hardware-validated on Exynos 2600 (SM-S947B), Exynos 2400 (SM-S926B), and Exynos 1580 (SM-A566E).

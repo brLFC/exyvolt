@@ -78,12 +78,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.exyvolt.app.BuildConfig
+import com.exyvolt.app.R
 import com.exyvolt.app.core.ChipProfiles
 import com.exyvolt.app.ui.theme.LocalExyPalette
 import kotlinx.coroutines.delay
@@ -266,7 +268,7 @@ internal fun DryIceMorphOverlay(
                         }
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Fechar", tint = pal.inkMuted, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.cd_close), tint = pal.inkMuted, modifier = Modifier.size(18.dp))
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -324,7 +326,7 @@ internal fun InfoBubbleSection(
                     }
                     Icon(
                         imageVector = Icons.Outlined.Close,
-                        contentDescription = "Fechar",
+                        contentDescription = stringResource(R.string.cd_close),
                         tint = pal.popoverInk.copy(alpha = 0.7f),
                         modifier = Modifier.size(16.dp).clip(CircleShape).clickable(onClick = onClose)
                     )
@@ -369,7 +371,7 @@ internal fun InfoChip(
         ) {
             Icon(
                 imageVector = if (warning) Icons.Outlined.WarningAmber else Icons.Outlined.Info,
-                contentDescription = if (expanded) "Fechar explicação" else "Explicação",
+                contentDescription = stringResource(if (expanded) R.string.cd_close_info else R.string.cd_open_info),
                 tint = when {
                     warning -> pal.warn
                     expanded -> pal.accent2
@@ -467,7 +469,7 @@ internal fun FrostedHeaderBar(
                 ) {
                     Icon(
                         imageVector = if (editing) Icons.Outlined.Check else Icons.Outlined.Edit,
-                        contentDescription = if (editing) "Concluir edição do Painel" else "Editar Painel",
+                        contentDescription = stringResource(if (editing) R.string.cd_done_dash_edit else R.string.cd_edit_dash),
                         tint = pal.accent2,
                         modifier = Modifier.size(18.dp)
                     )
@@ -486,7 +488,7 @@ internal fun FrostedHeaderBar(
             ) {
                 Icon(
                     imageVector = if (inSettings) Icons.Outlined.Close else Icons.Outlined.Settings,
-                    contentDescription = "Configurações",
+                    contentDescription = stringResource(R.string.cd_settings),
                     tint = pal.accent2,
                     modifier = Modifier.size(19.dp).graphicsLayer { rotationZ = rot }
                 )
@@ -512,7 +514,7 @@ internal fun FrostedToast(text: String, accent: Color, onDismiss: () -> Unit) {
     ) {
         Text(text, color = accent, fontSize = 12.sp, modifier = Modifier.weight(1f))
         TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-            Text("OK", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.action_ok), color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -577,12 +579,12 @@ internal fun NoRootBanner(busy: Boolean, onRetry: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            "Sem acesso root: leituras e ajustes estão desativados.",
+            stringResource(R.string.banner_no_root),
             color = pal.warn,
             fontSize = 12.sp,
             modifier = Modifier.weight(1f)
         )
-        GlassMiniButton("Conceder", pal.warn, enabled = !busy, onClick = onRetry)
+        GlassMiniButton(stringResource(R.string.action_grant), pal.warn, enabled = !busy, onClick = onRetry)
     }
 }
 
@@ -642,10 +644,10 @@ internal fun FloatingGlassDock(selected: MainTab, onSelect: (MainTab) -> Unit, b
     // Matches MainTab enum order: the capsule slides by ordinal.
     val entries = remember {
         listOf(
-            Triple(MainTab.DASHBOARD, MainTab.DASHBOARD.label, Icons.Outlined.GridView),
-            Triple(MainTab.SWEEP, MainTab.SWEEP.label, Icons.Outlined.AutoGraph),
-            Triple(MainTab.DIAGNOSTICS, MainTab.DIAGNOSTICS.label, Icons.Outlined.GraphicEq),
-            Triple(MainTab.SYSTEM, MainTab.SYSTEM.label, Icons.Outlined.Memory)
+            MainTab.DASHBOARD to Icons.Outlined.GridView,
+            MainTab.SWEEP to Icons.Outlined.AutoGraph,
+            MainTab.DIAGNOSTICS to Icons.Outlined.GraphicEq,
+            MainTab.SYSTEM to Icons.Outlined.Memory
         )
     }
 
@@ -683,7 +685,7 @@ internal fun FloatingGlassDock(selected: MainTab, onSelect: (MainTab) -> Unit, b
             modifier = Modifier.fillMaxWidth().height(48.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            entries.forEach { (tab, label, icon) ->
+            entries.forEach { (tab, icon) ->
                 val isSel = selected == tab
                 val icoScale by animateFloatAsState(if (isSel) 1.1f else 1.0f, ExpressiveSpring, label = "dScale")
 
@@ -698,7 +700,7 @@ internal fun FloatingGlassDock(selected: MainTab, onSelect: (MainTab) -> Unit, b
                     Box {
                         Icon(
                             imageVector = icon,
-                            contentDescription = label,
+                            contentDescription = stringResource(tab.labelRes),
                             tint = if (isSel) pal.inkPrimary else pal.inkMuted,
                             modifier = Modifier
                                 .size(22.dp)

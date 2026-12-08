@@ -12,7 +12,8 @@ import java.io.File
 data class PowerCalState(
     val running: Boolean = false,
     val phase: String = "",
-    val progress: Float = 0f
+    val progress: Float = 0f,
+    val phaseUi: CoreText = CoreText.Raw(phase)
 )
 
 /**
@@ -44,20 +45,25 @@ class PowerCalibrationEngine(
     private class Raw(val cond: Condition, val block: Int, val loaded: Boolean, val before: String, val samples: List<DnaMath.Sample>, val after: String)
 
     suspend fun run(kernel: String, onState: (PowerCalState) -> Unit): PowerCal = withContext(Dispatchers.IO) {
-        fun progress(phase: String, p: Float) = onState(PowerCalState(running = true, phase = phase, progress = p.coerceIn(0f, 1f)))
+        fun progress(phase: String, p: Float, phaseUi: CoreText = CoreText.Raw(phase)) =
+            onState(PowerCalState(running = true, phase = phase, progress = p.coerceIn(0f, 1f), phaseUi = phaseUi))
 
-        progress("Conferindo bateria...", 0.01f)
-        FuelGaugeProbe.batteryProblem(shell, "a calibração")?.let { error(it) }
+        progress("Conferindo bateria...", 0.01f, CoreText.Res(CoreTextKey.CAL_PHASE_CHECKING))
+        FuelGaugeProbe.batteryProblemUi(shell, forDna = false)?.let { ui ->
+            coreError(ui, "Battery check failed for power calibration.")
+        }
         val fg = FuelGaugeProbe.probe(shell)
         val fallbackVoltageV = if (fg == null) {
             shell.readFile("${HardwareSpec.BAT_DIR}/voltage_now")?.trim()?.toLongOrNull()?.div(1_000_000.0)
         } else null
-        val coeffs = repo.readPowerCoeffs().ifEmpty { error("Coeficientes do modelo não encontrados no device tree.") }
+        val coeffs = repo.readPowerCoeffs().ifEmpty {
+            coreError(CoreTextKey.CAL_ERR_NO_COEFFS, "Coeficientes do modelo não encontrados no device tree.")
+        }
         val boot = repo.readBootVoltTables()
         val sampler = FuelGaugeProbe.loadSamplerScript(context, fg?.path, repo.resolveG3dTempPath())
         val segUs = if (fg != null) SEGMENT_US else SEGMENT_US_SAMPLED
         val conditions = planConditions(coeffs.map { it.domain }.toSet() - "G3D")
-        require(conditions.isNotEmpty()) { "Nenhum cluster com clock travável." }
+        coreRequire(conditions.isNotEmpty(), { CoreText.Res(CoreTextKey.CAL_ERR_NO_CLUSTERS) }) { "Nenhum cluster com clock travável." }
 
         val raws = mutableListOf<Raw>()
         val order = DnaMath.abbaOrder(BLOCKS)
@@ -75,16 +81,31 @@ class PowerCalibrationEngine(
                     delay(800L)
                     order.forEachIndexed { i, loaded ->
                         val done = ci * order.size + i
-                        progress("$label a ${cond.khz / 1000} MHz · bloco ${i / 4 + 1}/$BLOCKS · ${if (loaded) "carga" else "ocioso"}", 0.03f + 0.95f * done / total)
+                        val blockNum = i / 4 + 1
+                        progress(
+                            "$label a ${cond.khz / 1000} MHz · bloco $blockNum/$BLOCKS · ${if (loaded) "carga" else "ocioso"}",
+                            0.03f + 0.95f * done / total,
+                            CoreText.Res(
+                                if (loaded) CoreTextKey.CAL_PHASE_BLOCK_LOAD else CoreTextKey.CAL_PHASE_BLOCK_IDLE,
+                                label,
+                                cond.khz / 1000,
+                                blockNum,
+                                BLOCKS
+                            )
+                        )
                         if (loaded) pids = startCpuLoad(cond.cpus)
                         try {
                             delay(SETTLE_MS)
-                            raws += segment(sampler, segUs, cond, i / 4 + 1, loaded)
+                            raws += segment(sampler, segUs, cond, blockNum, loaded)
                         } finally {
                             withContext(NonCancellable) { stopCpuLoad(pids) }
                             pids = emptyList()
                         }
-                        if (i % 4 == 3) FuelGaugeProbe.batteryProblem(shell, "a calibração")?.let { error(it) }
+                        if (i % 4 == 3) {
+                            FuelGaugeProbe.batteryProblemUi(shell, forDna = false)?.let { ui ->
+                                coreError(ui, "Battery check failed during power calibration.")
+                            }
+                        }
                     }
                 } finally {
                     withContext(NonCancellable) { if (unlock(limits)) locked -= limits }
@@ -99,9 +120,9 @@ class PowerCalibrationEngine(
             }
         }
 
-        progress("Calculando...", 0.99f)
+        progress("Calculando...", 0.99f, CoreText.Res(CoreTextKey.CAL_PHASE_COMPUTING))
         val cal = compute(raws, coeffs, boot, fg, fallbackVoltageV, kernel)
-        onState(PowerCalState(running = false, phase = "Concluída", progress = 1f))
+        onState(PowerCalState(running = false, phase = "Concluída", progress = 1f, phaseUi = CoreText.Res(CoreTextKey.CAL_PHASE_DONE)))
         cal
     }
 
@@ -121,7 +142,7 @@ class PowerCalibrationEngine(
                 val ref = DnaMath.meanDriverCurrentMa(r.samples) ?: return@mapNotNull null
                 DnaMath.pickLsbMah(rate, ref, fg.fgResistor)
             }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
-                ?: error("A escala do contador de carga não bateu com a corrente da bateria.")
+                ?: coreError(CoreTextKey.CAL_ERR_COULOMB_SCALE, "A escala do contador de carga não bateu com a corrente da bateria.")
         } else null
         val wantSource = if (lsb != null) DnaMath.Source.COULOMB else DnaMath.Source.SAMPLED
         val conditions = raws.groupBy { it.cond }.map { (cond, rs) ->
@@ -137,7 +158,11 @@ class PowerCalibrationEngine(
             }
         }
         val factors = PowerCalibration.solve(conditions)
-        require(factors.isNotEmpty()) { "A medida não fechou (bateria instável ou o aparelho em uso). Tente de novo com o aparelho parado." }
+        coreRequire(
+            factors.isNotEmpty(),
+            uiText = { CoreText.Res(CoreTextKey.CAL_ERR_FIT_FAILED) },
+            debugMessage = { "A medida não fechou (bateria instável ou o aparelho em uso). Tente de novo com o aparelho parado." }
+        )
         return PowerCal(
             factors.sortedBy { PowerMath.DISPLAY_ORDER.indexOf(it.domain).let { i -> if (i < 0) 99 else i } },
             System.currentTimeMillis(),
@@ -177,7 +202,11 @@ class PowerCalibrationEngine(
         val minF = "$d/scaling_min_freq"
         val maxF = "$d/scaling_max_freq"
         val v = shell.exec("cat $minF $maxF $d/cpuinfo_min_freq $d/cpuinfo_max_freq").stdout.lines().mapNotNull { it.trim().toIntOrNull() }
-        require(v.size >= 4) { "Não consegui ler os limites de clock de ${c.domain}." }
+        coreRequire(
+            v.size >= 4,
+            uiText = { CoreText.Res(CoreTextKey.CAL_ERR_CLUSTER_LIMITS, c.domain) },
+            debugMessage = { "Não consegui ler os limites de clock de ${c.domain}." }
+        )
         // Effective ceiling may be thermally capped; if the app has a saved request this boot, restore that.
         val req = repo.clockRequest(c.policy)
         val (min, max) = if (req != null) req.minKhz.coerceIn(v[2], v[3]) to req.maxKhz.coerceIn(v[2], v[3]) else v[0] to v[1]
@@ -186,7 +215,11 @@ class PowerCalibrationEngine(
 
     private suspend fun applyLock(c: Condition, l: Limits) {
         val r = shell.exec("echo ${l.hwMin} > ${l.minFile}; echo ${c.khz} > ${l.maxFile}; echo ${c.khz} > ${l.minFile}")
-        require(r.isSuccess) { "Falha ao travar o clock de ${c.domain}: ${r.stderr}" }
+        coreRequire(
+            r.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.CAL_ERR_CLUSTER_LOCK, c.domain, r.stderrText) },
+            debugMessage = { "Falha ao travar o clock de ${c.domain}: ${r.stderr}" }
+        )
     }
 
     // Pending locks: persisted before locking and cleared on unlock. If the app dies mid-run
@@ -267,7 +300,11 @@ class PowerCalibrationEngine(
 
     private suspend fun segment(sampler: String, durationUs: Long, cond: Condition, block: Int, loaded: Boolean): Raw {
         val res = shell.exec("$SNAP\necho =MEAS\n${sampler.replace("@DUR_US@", durationUs.toString())}\necho =END\n$SNAP")
-        require(res.isSuccess) { "Falha na leitura da bateria: ${res.stderr}" }
+        coreRequire(
+            res.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.DNA_ERR_BAT_READ, res.stderrText) },
+            debugMessage = { "Falha na leitura da bateria: ${res.stderr}" }
+        )
         val out = res.stdout
         val samples = DnaMath.parseSegment(out.substringAfter("=MEAS").substringBefore("=END")).samples
         return Raw(cond, block, loaded, out.substringBefore("=MEAS"), samples, out.substringAfter("=END"))

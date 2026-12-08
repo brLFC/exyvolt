@@ -55,26 +55,49 @@ object FvmapMath {
             val trimmed = line.trim()
             if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEachIndexed
             val parts = trimmed.split(Regex("\\s+"))
-            require(parts.size >= 3) { "curva.txt linha ${idx0 + 1}: esperado '<indice> <MHz> <alvo_uV>'." }
-            val index = requireNotNull(parts[0].toIntOrNull()) {
-                "curva.txt linha ${idx0 + 1}: índice '${parts[0]}' inválido."
-            }
-            val mhz = requireNotNull(parts[1].toIntOrNull()) {
-                "curva.txt linha ${idx0 + 1}: clock '${parts[1]}' inválido."
-            }
-            val uv = requireNotNull(parts[2].toIntOrNull()) {
-                "curva.txt linha ${idx0 + 1}: tensão '${parts[2]}' inválida."
-            }
-            require(index in 0..last) { "curva.txt linha ${idx0 + 1}: índice G3D $index fora de 0..$last." }
-            require(uv % HardwareSpec.STEP_UV == 0) {
-                "curva.txt linha ${idx0 + 1}: $uv uV não é múltiplo de ${HardwareSpec.STEP_UV} uV."
-            }
-            require(uv >= HardwareSpec.FLOOR_UV) {
-                "curva.txt linha ${idx0 + 1}: $uv uV abaixo do piso de ${HardwareSpec.FLOOR_UV} uV."
-            }
+            val lineNo = idx0 + 1
+            coreRequire(
+                parts.size >= 3,
+                uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_FORMAT, lineNo) },
+                debugMessage = { "curva.txt linha $lineNo: esperado '<indice> <MHz> <alvo_uV>'." }
+            )
+            val index = coreRequireNotNull(
+                parts[0].toIntOrNull(),
+                uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_BAD_INDEX, lineNo, parts[0]) },
+                debugMessage = { "curva.txt linha $lineNo: índice '${parts[0]}' inválido." }
+            )
+            val mhz = coreRequireNotNull(
+                parts[1].toIntOrNull(),
+                uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_BAD_CLOCK, lineNo, parts[1]) },
+                debugMessage = { "curva.txt linha $lineNo: clock '${parts[1]}' inválido." }
+            )
+            val uv = coreRequireNotNull(
+                parts[2].toIntOrNull(),
+                uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_BAD_VOLT, lineNo, parts[2]) },
+                debugMessage = { "curva.txt linha $lineNo: tensão '${parts[2]}' inválida." }
+            )
+            coreRequire(
+                index in 0..last,
+                uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_INDEX_RANGE, lineNo, index, last) },
+                debugMessage = { "curva.txt linha $lineNo: índice G3D $index fora de 0..$last." }
+            )
+            coreRequire(
+                uv % HardwareSpec.STEP_UV == 0,
+                uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_NOT_STEP, lineNo, uv, HardwareSpec.STEP_UV) },
+                debugMessage = { "curva.txt linha $lineNo: $uv uV não é múltiplo de ${HardwareSpec.STEP_UV} uV." }
+            )
+            coreRequire(
+                uv >= HardwareSpec.FLOOR_UV,
+                uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_BELOW_FLOOR, lineNo, uv, HardwareSpec.FLOOR_UV) },
+                debugMessage = { "curva.txt linha $lineNo: $uv uV abaixo do piso de ${HardwareSpec.FLOOR_UV} uV." }
+            )
             out[index] = CurvaPoint(index, mhz, uv)
         }
-        require(out.size == levels) { "curva.txt: esperados $levels pontos (0..$last), encontrados ${out.size}." }
+        coreRequire(
+            out.size == levels,
+            uiText = { CoreText.Res(CoreTextKey.FVMAP_COUNT_MISMATCH, levels, last, out.size) },
+            debugMessage = { "curva.txt: esperados $levels pontos (0..$last), encontrados ${out.size}." }
+        )
         return (0..last).map { out.getValue(it) }
     }
 
@@ -84,9 +107,11 @@ object FvmapMath {
         val curvaByIdx = curva.associateBy { it.index }
         return g3dPoints.map { it.index }.sorted().map { idx ->
             val orig = byIdx.getValue(idx).origUv
-            val target = requireNotNull(curvaByIdx[idx]) {
-                "curva.txt não contém o índice G3D $idx."
-            }.targetUv
+            val target = coreRequireNotNull(
+                curvaByIdx[idx],
+                uiText = { CoreText.Res(CoreTextKey.FVMAP_MISSING_INDEX, idx) },
+                debugMessage = { "curva.txt não contém o índice G3D $idx." }
+            ).targetUv
             if (target < orig) {
                 val drop = ((orig - target) / HardwareSpec.STEP_UV).coerceAtMost(HardwareSpec.MAX_GPU_DROP_STEPS)
                 -drop

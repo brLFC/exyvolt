@@ -5,7 +5,7 @@
 Gerenciador de tensão, frequência, governadores e energia/térmico para aparelhos Samsung Exynos com root, desenvolvido em Kotlin e Jetpack Compose.
 
 > [!NOTE]
-> **Estágio Beta (`0.0.1-beta`)**: o ExyVolt interage diretamente com tabelas de tensão DVFS (`fvmap`), políticas térmicas e módulos de kernel Exynos. Leia [SECURITY.md](SECURITY.md) antes de aplicar alterações de tensão ou térmico. A interface do app está atualmente em português (BR); a internacionalização para inglês está planejada para betas futuros.
+> **Estágio Beta (`0.0.3-beta`)**: o ExyVolt interage diretamente com tabelas de tensão DVFS (`fvmap`), políticas térmicas e módulos de kernel Exynos. Leia [SECURITY.md](SECURITY.md) antes de aplicar alterações de tensão ou térmico.
 
 ## Aparelhos e SoCs Suportados
 
@@ -40,8 +40,8 @@ O ExyVolt empacota módulos de kernel GKI específicos por SoC Exynos e ramo KMI
 - **Auto-Adapt e Log de Suporte**:
   - Adapta automaticamente os `.ko` embutidos no armazenamento privado do app (patch ELF64 de `vermagic` e CRCs KMI colhidos dos módulos oficiais do aparelho) e valida carga/descarga no kernel antes de liberar ajustes de hardware.
   - Exporta log de suporte somente leitura e higienizado para diagnóstico e porte de novos chips Exynos.
-- **Painel Personalizável**:
-  - Interface em vidro fosco com cartões reordenáveis e osciloscópio 8-bit ao vivo (MHz × mV) da curva da GPU.
+- **Painel Personalizável e Bilíngue**:
+  - Interface em vidro fosco com cartões reordenáveis, osciloscópio 8-bit ao vivo (MHz × mV) da curva da GPU e localização completa em **inglês** (fallback padrão) e **português (BR)** seguindo automaticamente o idioma do sistema Android.
 
 ## Módulos de Kernel e Transparência dos Fontes
 

@@ -243,6 +243,19 @@ object SweepCrash {
         else -> null
     }
 
+    /** Localizable counterpart of [describeReset] for UI display. */
+    fun describeResetUi(code: String?): CoreText? = when (code?.trim()?.uppercase(Locale.US)) {
+        "KPON" -> CoreText.Res(CoreTextKey.CRASH_RESET_KPON)
+        "WPON" -> CoreText.Res(CoreTextKey.CRASH_RESET_WPON)
+        "DPON" -> CoreText.Res(CoreTextKey.CRASH_RESET_DPON)
+        "RPON" -> CoreText.Res(CoreTextKey.CRASH_RESET_RPON)
+        "NPON" -> CoreText.Res(CoreTextKey.CRASH_RESET_NPON)
+        "MPON" -> CoreText.Res(CoreTextKey.CRASH_RESET_MPON)
+        "TPON" -> CoreText.Res(CoreTextKey.CRASH_RESET_TPON)
+        "SPON" -> CoreText.Res(CoreTextKey.CRASH_RESET_SPON)
+        else -> null
+    }
+
     private val EXTRA_KEY = Regex("""\b(RCNT|PC|LR|BUG|BUS|PANIC|SMU|WDGC):""")
 
     /** Parses `/proc/extra`: "RCNT: n / PC: ... LR: ... [BUG: ...] [PANIC: ...] [WDGC: watchdog caller]". */
@@ -410,7 +423,11 @@ object SweepCrash {
         val capNote: String?,
         val report: String,
         /** Device wall-clock timestamp (ms) when the breadcrumb was written. */
-        val atMs: Long? = null
+        val atMs: Long? = null,
+        /** Localizable counterparts for UI rendering (persisted alongside legacy lines). */
+        val summaryUi: CoreText = CoreText.Raw(summary),
+        val reasonUi: CoreText? = reason?.let { CoreText.Raw(it) },
+        val capNoteUi: CoreText? = capNote?.let { CoreText.Raw(it) }
     ) {
         fun encode(): String = buildString {
             appendLine("rebooted=${if (rebooted) 1 else 0}")
@@ -418,6 +435,9 @@ object SweepCrash {
             appendLine("summary=${summary.oneLine()}")
             reason?.let { appendLine("reason=${it.oneLine()}") }
             capNote?.let { appendLine("cap=${it.oneLine()}") }
+            appendLine("summary_ui=${CoreText.encode(summaryUi)}")
+            reasonUi?.let { appendLine("reason_ui=${CoreText.encode(it)}") }
+            capNoteUi?.let { appendLine("cap_ui=${CoreText.encode(it)}") }
             appendLine(SEPARATOR)
             append(report)
         }
@@ -430,13 +450,18 @@ object SweepCrash {
                 if (i < 0) return null
                 val kv = keyValues(text.substring(0, i).lineSequence())
                 val summary = kv["summary"]?.takeIf { it.isNotEmpty() } ?: return null
+                val reason = kv["reason"]?.takeIf { it.isNotEmpty() }
+                val capNote = kv["cap"]?.takeIf { it.isNotEmpty() }
                 return Interruption(
-                    kv["rebooted"] == "1",
-                    summary,
-                    kv["reason"]?.takeIf { it.isNotEmpty() },
-                    kv["cap"]?.takeIf { it.isNotEmpty() },
-                    text.substring(i + SEPARATOR.length + 2),
-                    kv["t"]?.toLongOrNull()?.takeIf { it > 0 }
+                    rebooted = kv["rebooted"] == "1",
+                    summary = summary,
+                    reason = reason,
+                    capNote = capNote,
+                    report = text.substring(i + SEPARATOR.length + 2),
+                    atMs = kv["t"]?.toLongOrNull()?.takeIf { it > 0 },
+                    summaryUi = kv["summary_ui"]?.let(CoreText::decode) ?: CoreText.Raw(summary),
+                    reasonUi = kv["reason_ui"]?.let(CoreText::decode) ?: reason?.let { CoreText.Raw(it) },
+                    capNoteUi = kv["cap_ui"]?.let(CoreText::decode) ?: capNote?.let { CoreText.Raw(it) }
                 )
             }
         }
@@ -451,6 +476,15 @@ object SweepCrash {
         b.step <= 0 -> "Fase 1, ${b.mhz} MHz com a GPU na tensão de fábrica"
         b.stage == STAGE_SETTLE -> "Fase 1, ${b.mhz} MHz, conferindo a guarda depois do passo -${b.step}"
         else -> "Fase 1, ${b.mhz} MHz no passo -${b.step}${uvPart(b)}"
+    }
+
+    private fun atPhraseUi(b: Breadcrumb): CoreText = when {
+        b.phase == 2 && b.khz <= 0 -> CoreText.Res(CoreTextKey.CRASH_AT_P2_LOAD)
+        b.phase == 2 && b.drop > 0 -> CoreText.Res(CoreTextKey.CRASH_AT_P2_DROP, b.mhz, b.drop, uvPart(b))
+        b.phase == 2 -> CoreText.Res(CoreTextKey.CRASH_AT_P2_STOCK, b.mhz)
+        b.step <= 0 -> CoreText.Res(CoreTextKey.CRASH_AT_P1_STOCK, b.mhz)
+        b.stage == STAGE_SETTLE -> CoreText.Res(CoreTextKey.CRASH_AT_P1_SETTLE, b.mhz, b.step)
+        else -> CoreText.Res(CoreTextKey.CRASH_AT_P1_STEP, b.mhz, b.step, uvPart(b))
     }
 
     /** Single-line summary of the breadcrumb (excludes boot hash and PID). */
@@ -473,6 +507,18 @@ object SweepCrash {
         }
     }
 
+    fun summaryUiOf(crumb: Breadcrumb?, outcome: Outcome, userRequested: Boolean): CoreText {
+        val at = crumb?.let(::atPhraseUi) ?: CoreText.Res(CoreTextKey.CRASH_AT_UNKNOWN)
+        return CoreText.Res(
+            when {
+                outcome == Outcome.APP_DIED -> CoreTextKey.CRASH_SUM_APP_DIED
+                userRequested -> CoreTextKey.CRASH_SUM_USER_REBOOT
+                else -> CoreTextKey.CRASH_SUM_REBOOTED
+            },
+            at
+        )
+    }
+
     fun capNote(crumb: Breadcrumb?, verdict: Verdict): String = when {
         verdict.userRequested -> "Sem limite: o reinício foi pedido pelo usuário."
         crumb == null -> "Sem limite: a migalha do Sweep estava ilegível."
@@ -481,11 +527,35 @@ object SweepCrash {
         else -> "Sem limite: o reinício veio com a GPU na tensão de fábrica, fora do undervolt."
     }
 
+    fun capNoteUi(crumb: Breadcrumb?, verdict: Verdict): CoreText = when {
+        verdict.userRequested -> CoreText.Res(CoreTextKey.CRASH_CAP_USER)
+        crumb == null -> CoreText.Res(CoreTextKey.CRASH_CAP_UNREADABLE)
+        verdict.cap != null -> CoreText.Res(CoreTextKey.CRASH_CAP_SAVED, crumb.mhz, verdict.cap)
+        crumb.phase == 2 && crumb.khz <= 0 -> CoreText.Res(CoreTextKey.CRASH_CAP_P2_LOAD)
+        else -> CoreText.Res(CoreTextKey.CRASH_CAP_STOCK)
+    }
+
     fun reasonLine(v: Verdict): String? = buildList {
         v.code?.let { c -> add(describeReset(c)?.let { "$c ($it)" } ?: c) }
         v.androidReason?.takeIf { it.isNotBlank() }?.let { add(it) }
         if (v.gpuSignals.isNotEmpty()) add("sinais da GPU no kernel")
     }.joinToString(" · ").ifEmpty { null }
+
+    fun reasonLineUi(v: Verdict): CoreText? {
+        val parts = buildList<CoreText> {
+            v.code?.let { c ->
+                val desc = describeResetUi(c)
+                add(if (desc != null) CoreText.Res(CoreTextKey.CRASH_RESET_CODE_DESC, c, desc) else CoreText.Raw(c))
+            }
+            v.androidReason?.takeIf { it.isNotBlank() }?.let { add(CoreText.Raw(it)) }
+            if (v.gpuSignals.isNotEmpty()) add(CoreText.Res(CoreTextKey.CRASH_GPU_SIGNALS))
+        }
+        return when (parts.size) {
+            0 -> null
+            1 -> parts.first()
+            else -> CoreText.Joined(parts, " · ")
+        }
+    }
 
     private fun fmtLocal(ms: Long): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(ms))
 
@@ -558,7 +628,17 @@ object SweepCrash {
             appendLine("--- log do Auto-Sweep até a interrupção (últimas ${partialLog.size} linhas) ---")
             if (partialLog.isEmpty()) appendLine("(vazio)") else partialLog.forEach { appendLine(it) }
         }
-        return Interruption(outcome == Outcome.REBOOT, summary, reason, capNote, SupportLog.sanitize(text.trimEnd()), writtenMs.takeIf { it > 0 })
+        return Interruption(
+            rebooted = outcome == Outcome.REBOOT,
+            summary = summary,
+            reason = reason,
+            capNote = capNote,
+            report = SupportLog.sanitize(text.trimEnd()),
+            atMs = writtenMs.takeIf { it > 0 },
+            summaryUi = summaryUiOf(crumb, outcome, userRequested),
+            reasonUi = verdict?.let(::reasonLineUi),
+            capNoteUi = verdict?.let { capNoteUi(crumb, it) }
+        )
     }
 
     /** Same-boot diagnostics: te_gguard triggers, GPU dmesg lines, and app process death/crash logs. */

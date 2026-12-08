@@ -70,7 +70,8 @@ data class SiliconDnaState(
     val partialSavingMw: Double? = null,
     val partialCiMw: Double? = null,
     val partialBlocks: Int = 0,
-    val report: SiliconDnaReport? = null
+    val report: SiliconDnaReport? = null,
+    val phaseUi: CoreText = CoreText.Raw(phase)
 )
 
 /**
@@ -109,27 +110,31 @@ class SiliconDnaEngine(
     }
 
     suspend fun run(onState: (SiliconDnaState) -> Unit): SiliconDnaReport = withContext(Dispatchers.IO) {
-        fun progress(phase: String, p: Float, partial: DnaMath.Stats? = null) = onState(
+        fun progress(phase: String, p: Float, phaseUi: CoreText = CoreText.Raw(phase), partial: DnaMath.Stats? = null) = onState(
             SiliconDnaState(
                 running = true,
                 phase = phase,
                 progress = p.coerceIn(0f, 1f),
                 partialSavingMw = partial?.mean,
                 partialCiMw = partial?.ci95?.takeIf { !it.isNaN() },
-                partialBlocks = partial?.n ?: 0
+                partialBlocks = partial?.n ?: 0,
+                phaseUi = phaseUi
             )
         )
 
-        progress("Conferindo bateria e curva...", 0.01f)
-        FuelGaugeProbe.batteryProblem(shell, "o Silicon DNA")?.let { error(it) }
+        progress("Conferindo bateria e curva...", 0.01f, CoreText.Res(CoreTextKey.DNA_PHASE_CHECKING))
+        FuelGaugeProbe.batteryProblemUi(shell, forDna = true)?.let { ui ->
+            coreError(ui, "Battery check failed for Silicon DNA.")
+        }
         val curve = repo.loadUsableCurve()
         val snap = repo.snapshotGpuForTest()
         val levels = snap.availableKhz.ifEmpty { curve.g3d.map { it.rateKhz }.sorted() }
         val lockIdx = DnaMath.chooseLockLevel(curve.g3d, curve.steps, snap.availableKhz.toSet())
-            ?: error("A curva não rebaixa nenhum nível de clock da GPU: não há o que medir.")
+            ?: coreError(CoreTextKey.DNA_ERR_NO_DROP, "A curva não rebaixa nenhum nível de clock da GPU: não há o que medir.")
         val lockPoint = curve.g3d[lockIdx]
         val lockKhz = lockPoint.rateKhz
-        val viaKhz = DnaMath.neighborKhz(lockKhz, levels) ?: error("Sem nível vizinho para trocar a tensão da GPU.")
+        val viaKhz = DnaMath.neighborKhz(lockKhz, levels)
+            ?: coreError(CoreTextKey.DNA_ERR_NO_NEIGHBOR, "Sem nível vizinho para trocar a tensão da GPU.")
         val factoryMv = lockPoint.origUv / 1000.0
         val uvMv = (lockPoint.origUv + curve.steps[lockIdx] * HardwareSpec.STEP_UV) / 1000.0
 
@@ -142,12 +147,16 @@ class SiliconDnaEngine(
             coroutineScope {
                 val render = launch(Dispatchers.Default) { bench.runRender3dLoad(counters) }
                 try {
-                    progress("Preparando a GPU (${lockKhz / 1000} MHz travado)...", 0.03f)
+                    progress(
+                        "Preparando a GPU (${lockKhz / 1000} MHz travado)...",
+                        0.03f,
+                        CoreText.Res(CoreTextKey.DNA_PHASE_PREPARING, lockKhz / 1000)
+                    )
                     repo.prepareGpuForTest()
                     repo.lockGpuForTest(lockKhz, viaKhz)
 
                     // Idle baseline: GPU locked, 3D workload paused.
-                    progress("Linha de base sem carga...", 0.05f)
+                    progress("Linha de base sem carga...", 0.05f, CoreText.Res(CoreTextKey.DNA_PHASE_BASELINE))
                     delay(1_000L)
                     val idleRaw = sample(script, IDLE_US)
                     val voltageFallback = readVoltageNowV()
@@ -155,14 +164,14 @@ class SiliconDnaEngine(
                     // Warmup under load: stabilizes temperature and calibrates coulomb counter scale.
                     counters.paused = false
                     waitRenderStarted(counters)
-                    progress("Aquecendo a GPU com a carga 3D...", 0.09f)
+                    progress("Aquecendo a GPU com a carga 3D...", 0.09f, CoreText.Res(CoreTextKey.DNA_PHASE_WARMUP))
                     val warmRaw = sample(script, WARMUP_US)
-                    counters.error?.let { error("A carga 3D parou: $it") }
+                    counters.error?.let { coreError(CoreTextKey.DNA_ERR_3D_STOPPED, "A carga 3D parou: $it", it) }
                     val lsbMah = fg?.let { calibrateScale(warmRaw.samples, it.fgResistor) }
                     val idlePower = DnaMath.segmentPower(idleRaw.samples, lsbMah, voltageFallback)?.powerMw
 
                     // Verify on the PMIC that GPU rail voltage actually changes between modes.
-                    progress("Conferindo a tensão no PMIC...", 0.15f)
+                    progress("Conferindo a tensão no PMIC...", 0.15f, CoreText.Res(CoreTextKey.DNA_PHASE_PMIC))
                     val railFactory = repo.readGpuRailMv()
                     repo.setTestCurve(uv = true, spec = curve.spec, lockKhz = lockKhz, viaKhz = viaKhz)
                     delay(300L)
@@ -177,7 +186,12 @@ class SiliconDnaEngine(
                         val block = i / 4 + 1
                         val p = 0.18f + 0.80f * i / order.size
                         val partial = partialStats(segments)
-                        progress("Bloco $block/$BLOCKS · ${if (uv) "curva UV" else "fábrica"}", p, partial)
+                        progress(
+                            "Bloco $block/$BLOCKS · ${if (uv) "curva UV" else "fábrica"}",
+                            p,
+                            CoreText.Res(if (uv) CoreTextKey.DNA_PHASE_BLOCK_UV else CoreTextKey.DNA_PHASE_BLOCK_STOCK, block, BLOCKS),
+                            partial
+                        )
                         repo.setTestCurve(uv = uv, spec = curve.spec, lockKhz = lockKhz, viaKhz = viaKhz)
                         delay(SETTLE_MS)
                         val f0 = counters.frames.get()
@@ -187,13 +201,17 @@ class SiliconDnaEngine(
                         val raw = sample(script, SEGMENT_US)
                         val wallS = (System.nanoTime() - w0) / 1e9
                         val frames = counters.frames.get() - f0
-                        counters.error?.let { error("A carga 3D parou: $it") }
+                        counters.error?.let { coreError(CoreTextKey.DNA_ERR_3D_STOPPED, "A carga 3D parou: $it", it) }
                         if (uv) {
                             uvChecked += counters.checkedFrames.get() - c0
                             uvErrors += counters.divergences.get() - d0
                         }
                         segments += buildSegment(uv, raw, frames, wallS, lockKhz, lsbMah, voltageFallback)
-                        if (i % 4 == 3) FuelGaugeProbe.batteryProblem(shell, "o Silicon DNA")?.let { error(it) }
+                        if (i % 4 == 3) {
+                            FuelGaugeProbe.batteryProblemUi(shell, forDna = true)?.let { ui ->
+                                coreError(ui, "Battery check failed during Silicon DNA.")
+                            }
+                        }
                     }
 
                     markFpsOutliers(segments)
@@ -224,7 +242,15 @@ class SiliconDnaEngine(
                         gpuTempEndC = segments.lastOrNull()?.tempEndC,
                         source = valid.firstNotNullOfOrNull { it.source } ?: DnaMath.Source.SAMPLED
                     )
-                    onState(SiliconDnaState(running = false, phase = "Concluído", progress = 1f, report = report))
+                    onState(
+                        SiliconDnaState(
+                            running = false,
+                            phase = "Concluído",
+                            progress = 1f,
+                            report = report,
+                            phaseUi = CoreText.Res(CoreTextKey.DNA_PHASE_DONE)
+                        )
+                    )
                     report
                 } finally {
                     render.cancel()
@@ -281,10 +307,10 @@ class SiliconDnaEngine(
     private suspend fun waitRenderStarted(counters: GpuBenchEngine.RenderLoadCounters) {
         repeat(50) {
             if (counters.started && counters.frames.get() > 0) return
-            counters.error?.let { error("A carga 3D não iniciou: $it") }
+            counters.error?.let { coreError(CoreTextKey.DNA_ERR_3D_START_REASON, "A carga 3D não iniciou: $it", it) }
             delay(100L)
         }
-        error("A carga 3D não iniciou.")
+        coreError(CoreTextKey.DNA_ERR_3D_START, "A carga 3D não iniciou.")
     }
 
     /** Counter scale verified against driver current during warmup; null falls back to sampled current. */
@@ -296,15 +322,32 @@ class SiliconDnaEngine(
 
     private suspend fun sample(script: String, durationUs: Long): DnaMath.SegmentRaw {
         val res = shell.exec(script.replace("@DUR_US@", durationUs.toString()))
-        require(res.isSuccess) { "Falha na leitura da bateria: ${res.stderr}" }
+        coreRequire(
+            res.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.DNA_ERR_BAT_READ, res.stderrText) },
+            debugMessage = { "Falha na leitura da bateria: ${res.stderr}" }
+        )
         return DnaMath.parseSegment(res.stdout)
     }
 
     private suspend fun readVoltageNowV(): Double? =
         shell.readFile("${HardwareSpec.BAT_DIR}/voltage_now")?.trim()?.toLongOrNull()?.div(1_000_000.0)
 
+    /** Localized labels rendered onto the exported 1080x1350 Silicon DNA PNG card. */
+    data class CardLabels(
+        val headline: String,
+        val verdict: String,
+        val chipLine: String,
+        val labelVoltage: String,
+        val labelDraw: String,
+        val labelMjFrame: String,
+        val labelTemp: String,
+        val labelMethod: String,
+        val methodValue: String
+    )
+
     /** Exports the Silicon DNA card as a 1080x1350 PNG to /sdcard/Download/ExyVolt_SiliconDNA.png. */
-    suspend fun exportCardPng(report: SiliconDnaReport): String = withContext(Dispatchers.IO) {
+    suspend fun exportCardPng(report: SiliconDnaReport, labels: CardLabels? = null): String = withContext(Dispatchers.IO) {
         val w = 1080
         val h = 1350
         val tmp = File(context.cacheDir, "ExyVolt_SiliconDNA.png")
@@ -352,23 +395,34 @@ class SiliconDnaEngine(
                 textSize = 40f
             }
 
+            val lbl = labels ?: CardLabels(
+                headline = dnaHeadline(report),
+                verdict = dnaVerdictText(report.verdict),
+                chipLine = "${ChipProfiles.current.name} · ${ChipProfiles.current.gpuName} · GPU locked at ${report.lockMhz} MHz",
+                labelVoltage = "GPU VOLTAGE (STOCK → CURVE)",
+                labelDraw = "DEVICE DRAW (STOCK → CURVE)",
+                labelMjFrame = "ENERGY PER FRAME",
+                labelTemp = "GPU TEMPERATURE (START → END)",
+                labelMethod = "METHOD",
+                methodValue = "${report.blocksUsed}/${report.blocksTotal} A-B-B-A blocks · ${report.source.label}"
+            )
             c.drawText("EXYVOLT · SILICON DNA", 120f, 165f, titleP)
-            c.drawText(dnaHeadline(report), 120f, 290f, bigP)
-            c.drawText(dnaVerdictText(report.verdict), 120f, 350f, labelP)
-            c.drawText("${ChipProfiles.current.name} · ${ChipProfiles.current.gpuName} · GPU travada em ${report.lockMhz} MHz", 120f, 398f, labelP)
+            c.drawText(lbl.headline, 120f, 290f, bigP)
+            c.drawText(lbl.verdict, 120f, 350f, labelP)
+            c.drawText(lbl.chipLine, 120f, 398f, labelP)
 
             var y = 500f
-            fun drawMetric(lbl: String, v: String) {
-                c.drawText(lbl, 120f, y, labelP)
+            fun drawMetric(textLabel: String, v: String) {
+                c.drawText(textLabel, 120f, y, labelP)
                 c.drawText(v, 120f, y + 50f, valP)
                 y += 124f
             }
 
-            drawMetric("TENSÃO DA GPU (FÁBRICA → CURVA)", "${fmt1(report.factoryMv)} → ${fmt1(report.uvMv)} mV")
-            drawMetric("CONSUMO DO APARELHO (FÁBRICA → CURVA)", "${fmtW(report.factoryPowerMw)} → ${fmtW(report.uvPowerMw)} W")
-            drawMetric("ENERGIA POR QUADRO", "${fmt2(report.factoryMjPerFrame)} → ${fmt2(report.uvMjPerFrame)} mJ")
-            drawMetric("TEMPERATURA DA GPU (INÍCIO → FIM)", "${report.gpuTempStartC?.let { fmt1(it) } ?: "—"} → ${report.gpuTempEndC?.let { fmt1(it) } ?: "—"} °C")
-            drawMetric("MÉTODO", "${report.blocksUsed}/${report.blocksTotal} blocos A-B-B-A · ${report.source.label}")
+            drawMetric(lbl.labelVoltage, "${fmt1(report.factoryMv)} → ${fmt1(report.uvMv)} mV")
+            drawMetric(lbl.labelDraw, "${fmtW(report.factoryPowerMw)} → ${fmtW(report.uvPowerMw)} W")
+            drawMetric(lbl.labelMjFrame, "${fmt2(report.factoryMjPerFrame)} → ${fmt2(report.uvMjPerFrame)} mJ")
+            drawMetric(lbl.labelTemp, "${report.gpuTempStartC?.let { fmt1(it) } ?: "—"} → ${report.gpuTempEndC?.let { fmt1(it) } ?: "—"} °C")
+            drawMetric(lbl.labelMethod, lbl.methodValue)
 
             FileOutputStream(tmp).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
         } finally {
@@ -377,7 +431,11 @@ class SiliconDnaEngine(
 
         val dst = "/sdcard/Download/ExyVolt_SiliconDNA.png"
         val res = shell.exec("cp ${RootShell.shellQuote(tmp.absolutePath)} ${RootShell.shellQuote(dst)} && chmod 644 ${RootShell.shellQuote(dst)}")
-        require(res.isSuccess) { "Falha ao exportar PNG: ${res.stderr}" }
+        coreRequire(
+            res.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.DNA_ERR_EXPORT_PNG, res.stderrText) },
+            debugMessage = { "Falha ao exportar PNG: ${res.stderr}" }
+        )
         dst
     }
 

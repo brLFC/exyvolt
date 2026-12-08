@@ -22,15 +22,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.exyvolt.app.R
 import com.exyvolt.app.core.DnaMath
 import com.exyvolt.app.core.FvCheck
 import com.exyvolt.app.core.FvTrust
-import com.exyvolt.app.core.SiliconDnaEngine
 import com.exyvolt.app.core.SiliconDnaReport
 import com.exyvolt.app.core.SiliconDnaState
 import com.exyvolt.app.core.SiliconDomain
@@ -44,20 +45,12 @@ import kotlin.math.abs
 internal fun marginMvText(mv: Double): String =
     if (mv >= 0) "−${"%.1f".format(mv)} mV" else "+${"%.1f".format(-mv)} mV"
 
+@Composable
 internal fun siliconHowToRead(rep: SiliconReport?): String {
     val ref = rep?.referenceTable ?: "G3_ASVG"
-    val ver = rep?.asvTableVersion?.let { "v$it" } ?: "deste chip"
+    val ver = rep?.asvTableVersion?.let { "v$it" } ?: stringResource(R.string.silicon_ver_fallback)
     val gMax = (rep?.groupCount ?: 12) - 1
-    val intro = if (ref.startsWith("G3_ASVG")) {
-        "Cada chip sai da fábrica com a tensão de 8 frequências gravada em fusíveis (ASV-G3). A referência é a tabela $ref " +
-            "do ECT, igual para todo chip com ASV $ver: quanto mais abaixo dela, melhor o silício."
-    } else {
-        "Cada domínio é comparado em 4 frequências-âncora com a tabela $ref do ECT, igual para todo chip com ASV $ver: " +
-            "quanto mais abaixo dela a tensão de fábrica estiver, melhor o silício."
-    }
-    return "$intro O grupo (0–$gMax) é a classe de " +
-        "velocidade: maior pede menos tensão e vaza mais. A tensão de fábrica só entra conferida com a tabela do boot, então um UV " +
-        "aplicado antes não conta. Margem de fábrica não garante undervolt: o limite real quem mede é o Auto-Sweep."
+    return stringResource(if (ref.startsWith("G3_ASVG")) R.string.silicon_how_g3 else R.string.silicon_how_v, ref, ver, gMax)
 }
 
 /** ASV group bar: one segment per ECT group, lit up to the chip's group. */
@@ -84,7 +77,7 @@ internal fun SiliconDomainRow(d: SiliconDomain, groupMax: Int) {
     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(d.label, fontSize = 12.sp, color = pal.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(siliconDomainUi(d.key, d.label), fontSize = 12.sp, color = pal.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     d.group?.let { "G$it" } ?: "G?",
                     fontFamily = FontFamily.Monospace,
@@ -113,9 +106,9 @@ internal fun SiliconDomainRow(d: SiliconDomain, groupMax: Int) {
             val source = d.source?.takeIf { it != StockSource.FVMAP }
             Text(
                 when {
-                    pct == null -> if (d.anchors.isEmpty()) "sem ref. no ECT" else "tensão não exposta"
-                    source != null -> "${"%.1f".format(pct)}% · ${source.label}"
-                    else -> "${"%.1f".format(pct)}% · ${d.measured.size} âncoras"
+                    pct == null -> stringResource(if (d.anchors.isEmpty()) R.string.silicon_no_ect_ref else R.string.silicon_volt_unexposed)
+                    source != null -> "${"%.1f".format(pct)}% · ${source.uiLabel()}"
+                    else -> stringResource(R.string.silicon_anchors_count, pct, d.measured.size)
                 },
                 fontSize = 10.sp,
                 color = if (source == StockSource.UNVERIFIED) pal.warn else pal.inkMuted
@@ -125,25 +118,33 @@ internal fun SiliconDomainRow(d: SiliconDomain, groupMax: Int) {
 }
 
 /** Text summary of a domain's fvmap cross-check against boot. */
+@Composable
 internal fun fvCheckLine(c: FvCheck): String {
     val k = c.domain.removePrefix("CPU")
     return when (c.trust) {
-        FvTrust.CLEAN -> "$k: fvmap = boot (${c.compared} pontos)"
-        FvTrust.SHIFTED -> "$k: fvmap ${c.offsetSteps} passo${if (abs(c.offsetSteps) == 1) "" else "s"} abaixo do boot (UV descontado)"
-        FvTrust.ALTERED -> "$k: fvmap difere do boot (UV aplicado antes da leitura)"
-        FvTrust.UNVERIFIED -> "$k: sem referência do boot para conferir"
+        FvTrust.CLEAN -> stringResource(R.string.silicon_fv_clean, k, c.compared)
+        FvTrust.SHIFTED -> stringResource(
+            if (abs(c.offsetSteps) == 1) R.string.silicon_fv_shifted_one else R.string.silicon_fv_shifted_many,
+            k,
+            c.offsetSteps
+        )
+        FvTrust.ALTERED -> stringResource(R.string.silicon_fv_altered, k)
+        FvTrust.UNVERIFIED -> stringResource(R.string.silicon_fv_unverified, k)
     }
 }
 
 /** Text summary of a domain's fuse vs. fvmap cross-check. */
+@Composable
 internal fun otpCheckLine(d: SiliconDomain): String? {
     val deltas = d.otpDeltasUv ?: return null
     val diffs = d.anchors.zip(deltas).filter { it.second != 0 }
     return if (diffs.isEmpty()) {
-        "${d.key}: fusível = fvmap nas ${deltas.size} âncoras"
+        stringResource(R.string.silicon_otp_match, d.key, deltas.size)
     } else {
-        "${d.key}: fusível = fvmap em ${deltas.size - diffs.size} de ${deltas.size} (" +
-            diffs.joinToString(", ") { (a, delta) -> "${a.mhz} MHz: fvmap ${if (delta > 0) "+" else "−"}${"%.2f".format(kotlin.math.abs(delta) / 1000.0)} mV" } + ")"
+        val diffText = diffs.joinToString(", ") { (a, delta) ->
+            "${a.mhz} MHz: fvmap ${if (delta > 0) "+" else "−"}${"%.2f".format(abs(delta) / 1000.0)} mV"
+        }
+        stringResource(R.string.silicon_otp_diff, d.key, deltas.size - diffs.size, deltas.size, diffText)
     }
 }
 
@@ -160,20 +161,20 @@ internal fun SiliconQualityCard(rep: SiliconReport?, readError: String?, busy: B
     FrostedSurface(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("QUALIDADE DO SILÍCIO", style = CardTitleStyle, color = pal.accent2)
+                Text(stringResource(R.string.silicon_card_title), style = CardTitleStyle, color = pal.accent2)
                 InfoChip(expanded = showInfo) { showInfo = !showInfo }
             }
-            GlassMiniButton("Atualizar", pal.accent, enabled = hw, onClick = vm::loadSiliconHealth)
+            GlassMiniButton(stringResource(R.string.action_refresh), pal.accent, enabled = hw, onClick = vm::loadSiliconHealth)
         }
-        InfoBubbleSection(tag = "COMO LER", explanation = siliconHowToRead(rep), expanded = showInfo, onClose = { showInfo = false })
+        InfoBubbleSection(tag = stringResource(R.string.silicon_info_tag), explanation = siliconHowToRead(rep), expanded = showInfo, onClose = { showInfo = false })
         Spacer(Modifier.height(8.dp))
 
         if (rep == null) {
             Text(
                 when {
                     readError != null -> readError
-                    busy -> "Lendo fusíveis, ECT e tensão de fábrica..."
-                    else -> "Toque em Atualizar para ler os fusíveis ASV, a referência do ECT e a tensão de fábrica deste chip."
+                    busy -> stringResource(R.string.silicon_reading)
+                    else -> stringResource(R.string.silicon_tap_refresh)
                 },
                 fontSize = 12.sp,
                 color = if (readError != null) pal.warn else pal.inkMuted
@@ -188,7 +189,7 @@ internal fun SiliconQualityCard(rep: SiliconReport?, readError: String?, busy: B
             color = pal.inkPrimary
         )
         Text(
-            listOfNotNull(rep.asvTableVersion?.let { "ASV v$it" }, rep.lotId?.let { "lote $it" }).joinToString(" · "),
+            listOfNotNull(rep.asvTableVersion?.let { "ASV v$it" }, rep.lotId?.let { stringResource(R.string.silicon_lot, it) }).joinToString(" · "),
             fontFamily = FontFamily.Monospace,
             fontSize = 10.5.sp,
             color = pal.inkMuted
@@ -201,7 +202,7 @@ internal fun SiliconQualityCard(rep: SiliconReport?, readError: String?, busy: B
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(marginMvText(overallMv), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 24.sp, color = pal.inkPrimary)
                 Text(
-                    "${"%.1f".format(overallPct)}% abaixo da referência\nmédia de ${rep.measuredDomains.size} domínios conferidos",
+                    stringResource(R.string.silicon_overall_sub, overallPct, rep.measuredDomains.size),
                     fontSize = 11.sp,
                     lineHeight = 14.sp,
                     color = pal.inkMuted
@@ -213,7 +214,7 @@ internal fun SiliconQualityCard(rep: SiliconReport?, readError: String?, busy: B
         if (rep.uvChecks.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             Text(
-                "UV detectado em ${SiliconMath.shortDomains(rep.uvChecks.map { it.domain })}: a tensão de fábrica veio do boot, sem o UV.",
+                stringResource(R.string.silicon_uv_detected, SiliconMath.shortDomains(rep.uvChecks.map { it.domain })),
                 fontSize = 11.sp,
                 lineHeight = 15.sp,
                 color = pal.warn
@@ -222,30 +223,31 @@ internal fun SiliconQualityCard(rep: SiliconReport?, readError: String?, busy: B
 
         Spacer(Modifier.height(8.dp))
         rep.domains.forEach { d -> SiliconDomainRow(d, groupMax) }
-        rep.notes.forEach { note ->
+        rep.noteTexts.forEach { note ->
             Spacer(Modifier.height(6.dp))
-            Text(note, fontSize = 10.5.sp, color = pal.warn)
+            Text(note.resolve(), fontSize = 10.5.sp, color = pal.warn)
         }
 
         Spacer(Modifier.height(4.dp))
-        ExpandToggleRow("Detalhes por frequência", showAnchors) { showAnchors = !showAnchors }
+        ExpandToggleRow(stringResource(R.string.silicon_expand_freq), showAnchors) { showAnchors = !showAnchors }
         AnimatedVisibility(visible = showAnchors) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val aboveCap = stringResource(R.string.silicon_above_cap)
                 rep.domains.filter { it.anchors.isNotEmpty() }.forEach { d ->
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        d.label + (d.maxMhz?.let { " · teto $it MHz" } ?: ""),
+                        siliconDomainUi(d.key, d.label) + (d.maxMhz?.let { stringResource(R.string.silicon_cap_mhz, it) } ?: ""),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = pal.accent2
                     )
-                    Text("   MHz      ref     chip   abaixo", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim)
+                    Text(stringResource(R.string.silicon_freq_header), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim)
                     d.anchors.forEach { a ->
                         val over = d.maxMhz != null && a.mhz > d.maxMhz
                         val chip = a.chipUv?.let { "%7.1f".format(it / 1000.0) } ?: "      —"
                         val margin = a.marginUv?.let { "%6.1f".format(it / 1000.0) } ?: "     —"
                         Text(
-                            "%6d %8.1f %s %s%s".format(a.mhz, a.refUv / 1000.0, chip, margin, if (over) "  (acima do teto)" else ""),
+                            "%6d %8.1f %s %s%s".format(a.mhz, a.refUv / 1000.0, chip, margin, if (over) aboveCap else ""),
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp,
                             color = if (over) pal.inkDim else pal.inkPrimary
@@ -253,30 +255,39 @@ internal fun SiliconQualityCard(rep: SiliconReport?, readError: String?, busy: B
                     }
                 }
                 if (rep.domains.none { it.anchors.isNotEmpty() }) {
-                    Text("Sem referência do ECT para comparar.", fontSize = 11.sp, color = pal.inkMuted)
+                    Text(stringResource(R.string.silicon_no_ect), fontSize = 11.sp, color = pal.inkMuted)
                 }
             }
         }
 
-        ExpandToggleRow("Conferências e leitura bruta", showRaw) { showRaw = !showRaw }
+        ExpandToggleRow(stringResource(R.string.silicon_expand_checks), showRaw) { showRaw = !showRaw }
         AnimatedVisibility(visible = showRaw) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                val checks = buildList {
-                    rep.referenceTable?.let { add("Referência: ECT $it" + (rep.groupCount?.let { n -> " · $n grupos ASV" } ?: "")) }
-                    rep.domains.mapNotNull { it.check }.forEach { c -> add(fvCheckLine(c)) }
-                    rep.groupCheck?.let { (same, total) -> add("Grupos: API do kernel = fusíveis em $same de $total domínios") }
-                    rep.domains.mapNotNull { otpCheckLine(it) }.forEach { add(it) }
-                    rep.gpuTableDeltasUv?.let { deltas ->
-                        val diff = deltas.count { it != 0 }
-                        add(if (diff == 0) "G3D: dvfs_table = fvmap nas ${deltas.size} âncoras" else "G3D: dvfs_table difere da fvmap em $diff de ${deltas.size} âncoras")
+                val checks = mutableListOf<String>()
+                rep.referenceTable?.let { ref ->
+                    val grpSuffix = rep.groupCount?.let { n -> stringResource(R.string.silicon_asv_groups_suffix, n) }.orEmpty()
+                    checks += stringResource(R.string.silicon_ref_line, ref, grpSuffix)
+                }
+                rep.domains.mapNotNull { it.check }.forEach { c -> checks += fvCheckLine(c) }
+                rep.groupCheck?.let { (same, total) -> checks += stringResource(R.string.silicon_group_check, same, total) }
+                rep.domains.forEach { d -> otpCheckLine(d)?.let { checks += it } }
+                rep.gpuTableDeltasUv?.let { deltas ->
+                    val diff = deltas.count { it != 0 }
+                    checks += if (diff == 0) {
+                        stringResource(R.string.silicon_gpu_table_match, deltas.size)
+                    } else {
+                        stringResource(R.string.silicon_gpu_table_diff, diff, deltas.size)
                     }
-                    rep.asbVersion?.let { add("ASB v$it") }
-                    if (rep.otherGroups.isNotEmpty()) add("Outros grupos: " + rep.otherGroups.joinToString(" · ") { (k, g) -> "$k G$g" })
+                }
+                rep.asbVersion?.let { checks += "ASB v$it" }
+                if (rep.otherGroups.isNotEmpty()) {
+                    val localizedOther = rep.otherGroups.map { (k, g) -> "${siliconOtherGroupUi(k)} G$g" }.joinToString(" · ")
+                    checks += stringResource(R.string.silicon_other_groups, localizedOther)
                 }
                 checks.forEach { Text(it, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkPrimary) }
                 Spacer(Modifier.height(4.dp))
-                Text("te_asv (fusíveis, somente leitura):", fontSize = 10.5.sp, color = pal.inkMuted)
-                Text(rep.rawAsv.ifBlank { "(sem saída)" }, fontFamily = FontFamily.Monospace, fontSize = 9.5.sp, lineHeight = 12.5.sp, color = pal.inkMuted)
+                Text(stringResource(R.string.silicon_raw_label), fontSize = 10.5.sp, color = pal.inkMuted)
+                Text(rep.rawAsv.ifBlank { stringResource(R.string.silicon_raw_empty) }, fontFamily = FontFamily.Monospace, fontSize = 9.5.sp, lineHeight = 12.5.sp, color = pal.inkMuted)
             }
         }
     }
@@ -305,25 +316,24 @@ internal fun SiliconDnaCard(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("SILICON DNA", fontFamily = FontFamily.Monospace, fontSize = 10.sp, letterSpacing = 1.3.sp, color = pal.accent2)
+                    Text(stringResource(R.string.dash_header_dna), fontFamily = FontFamily.Monospace, fontSize = 10.sp, letterSpacing = 1.3.sp, color = pal.accent2)
                     Spacer(Modifier.width(6.dp))
                     InfoChip(expanded = showInfo) { showInfo = !showInfo }
                 }
-                Text("Economia real da sua curva", fontSize = 11.sp, color = pal.inkMuted)
+                Text(stringResource(R.string.dna_subtitle), fontSize = 11.sp, color = pal.inkMuted)
             }
             if (!dna.running) {
-                GlassMiniButton("Medir", pal.accent2, enabled = hw && usable && !charging) {
+                GlassMiniButton(stringResource(R.string.dna_btn_measure), pal.accent2, enabled = hw && usable && !charging) {
                     view.hapticConfirm()
                     vm.startSiliconDna()
                 }
             } else {
-                GlassMiniButton("Parar", pal.danger, onClick = vm::stopSiliconDna)
+                GlassMiniButton(stringResource(R.string.action_stop), pal.danger, onClick = vm::stopSiliconDna)
             }
         }
         InfoBubbleSection(
-            tag = "MÉTODO",
-            explanation = "Trava a GPU num clock, roda uma carga 3D e alterna fábrica e curva em 6 blocos A-B-B-A, medindo pelo contador " +
-                "de carga da bateria. Resultado com intervalo de 95%. Leva ~3 min: aparelho parado e tela ligada.",
+            tag = stringResource(R.string.dna_info_tag),
+            explanation = stringResource(R.string.dna_info_body),
             expanded = showInfo,
             onClose = { showInfo = false }
         )
@@ -331,23 +341,28 @@ internal fun SiliconDnaCard(
             dna.running -> Unit
             !usable -> {
                 Spacer(Modifier.height(6.dp))
-                Text("Rode o Auto-Sweep primeiro: o teste mede a curva medida neste aparelho.", fontSize = 11.sp, color = pal.warn)
+                Text(stringResource(R.string.dna_need_sweep), fontSize = 11.sp, color = pal.warn)
             }
             charging -> {
                 Spacer(Modifier.height(6.dp))
-                Text("Desconecte o carregador: a medida vem da bateria.", fontSize = 11.sp, color = pal.warn)
+                Text(stringResource(R.string.dna_unplug), fontSize = 11.sp, color = pal.warn)
             }
         }
         if (dna.running || (dna.progress > 0f && dna.report == null)) {
             Spacer(Modifier.height(8.dp))
-            Text(dna.phase, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, color = pal.accent2)
+            Text(dna.phaseUi.resolve(), fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, color = pal.accent2)
             Spacer(Modifier.height(4.dp))
             PixelProgressBar(progress = dna.progress, color = pal.accent)
             dna.partialSavingMw?.let { mean ->
                 Spacer(Modifier.height(4.dp))
                 val ci = dna.partialCiMw?.let { " ± ${"%.0f".format(it)}" }.orEmpty()
                 Text(
-                    "Parcial (${dna.partialBlocks} bloco${if (dna.partialBlocks == 1) "" else "s"}): ${"%.0f".format(mean)}$ci mW de economia",
+                    stringResource(
+                        if (dna.partialBlocks == 1) R.string.dna_partial_one else R.string.dna_partial_many,
+                        dna.partialBlocks,
+                        mean,
+                        ci
+                    ),
                     fontFamily = FontFamily.Monospace,
                     fontSize = 10.5.sp,
                     color = pal.inkMuted
@@ -366,7 +381,7 @@ internal fun DnaReportBody(rep: SiliconDnaReport, railsAvailable: Boolean, busy:
     val bad = rep.verdict == DnaMath.Verdict.UNSTABLE || rep.verdict == DnaMath.Verdict.COSTS_MORE
     Spacer(Modifier.height(10.dp))
     Text(
-        SiliconDnaEngine.dnaHeadline(rep),
+        dnaHeadlineUi(rep),
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
@@ -376,49 +391,50 @@ internal fun DnaReportBody(rep: SiliconDnaReport, railsAvailable: Boolean, busy:
             else -> pal.inkPrimary
         }
     )
-    Text(SiliconDnaEngine.dnaVerdictText(rep.verdict), fontSize = 11.sp, color = if (bad) pal.danger else pal.inkMuted)
+    Text(rep.verdict.uiText(), fontSize = 11.sp, color = if (bad) pal.danger else pal.inkMuted)
     Spacer(Modifier.height(6.dp))
     fun fmtOrDash(v: Double, fmt: String): String = if (v.isFinite()) fmt.format(v) else "—"
     if (rep.verdict != DnaMath.Verdict.INCONCLUSIVE && rep.verdict != DnaMath.Verdict.UNSTABLE) {
-        val pctLoad = rep.savingPctLoad?.takeIf { it.isFinite() }?.let { " · ${"%.1f".format(it)}% da carga 3D" }.orEmpty()
-        SpecRow("Economia", "${fmtOrDash(rep.savingPctDevice, "%.1f")}% do aparelho$pctLoad")
+        val pctLoad = rep.savingPctLoad?.takeIf { it.isFinite() }?.let { stringResource(R.string.dna_savings_load_suffix, it) }.orEmpty()
+        SpecRow(stringResource(R.string.dna_spec_savings), stringResource(R.string.dna_savings_val, fmtOrDash(rep.savingPctDevice, "%.1f"), pctLoad))
     }
-    SpecRow("Consumo do aparelho", "${fmtOrDash(rep.factoryPowerMw / 1000, "%.2f")} → ${fmtOrDash(rep.uvPowerMw / 1000, "%.2f")} W")
+    SpecRow(stringResource(R.string.dna_spec_device_draw), "${fmtOrDash(rep.factoryPowerMw / 1000, "%.2f")} → ${fmtOrDash(rep.uvPowerMw / 1000, "%.2f")} W")
     SpecRow(
-        "Quadros conferidos (UV)",
-        if (rep.uvRenderErrors > 0) "${rep.uvRenderErrors} errados de ${rep.uvCheckedFrames}" else "${rep.uvCheckedFrames}, nenhum errado"
+        stringResource(R.string.dna_spec_checked_frames),
+        if (rep.uvRenderErrors > 0) stringResource(R.string.dna_frames_errors, rep.uvRenderErrors, rep.uvCheckedFrames)
+        else stringResource(R.string.dna_frames_clean, rep.uvCheckedFrames)
     )
     if (rep.railFactoryMv != null && rep.railUvMv != null && rep.railUvMv >= rep.railFactoryMv) {
-        Text("O PMIC não mostrou queda de tensão com a curva.", fontSize = 11.sp, color = pal.warn)
+        Text(stringResource(R.string.dna_pmic_no_drop), fontSize = 11.sp, color = pal.warn)
     }
     var showDetails by rememberSaveable { mutableStateOf(false) }
-    ExpandToggleRow("Detalhes da medição", showDetails) { showDetails = !showDetails }
+    ExpandToggleRow(stringResource(R.string.dna_expand_details), showDetails) { showDetails = !showDetails }
     AnimatedVisibility(visible = showDetails) {
         Column {
-            SpecRow("Clock do teste", "${rep.lockMhz} MHz (travado)")
-            SpecRow("Tensão (fvmap)", "${"%.2f".format(rep.factoryMv)} → ${"%.2f".format(rep.uvMv)} mV")
+            SpecRow(stringResource(R.string.dna_spec_test_clock), stringResource(R.string.dna_clock_locked, rep.lockMhz))
+            SpecRow(stringResource(R.string.dna_spec_fvmap_v), "${"%.2f".format(rep.factoryMv)} → ${"%.2f".format(rep.uvMv)} mV")
             // Without te_rail in the chip bundle there is no PMIC reading: hide this row.
             if (railsAvailable) {
                 val rail = if (rep.railFactoryMv != null && rep.railUvMv != null) {
                     "${"%.2f".format(rep.railFactoryMv)} → ${"%.2f".format(rep.railUvMv)} mV"
-                } else "não lida"
-                SpecRow("Tensão no PMIC", rail)
+                } else stringResource(R.string.dna_not_read)
+                SpecRow(stringResource(R.string.dna_spec_pmic_v), rail)
             }
-            rep.idlePowerMw?.let { SpecRow("Sem a carga 3D", "${"%.2f".format(it / 1000)} W") }
-            SpecRow("Energia por quadro", "${fmtOrDash(rep.factoryMjPerFrame, "%.2f")} → ${fmtOrDash(rep.uvMjPerFrame, "%.2f")} mJ")
-            SpecRow("Quadros por segundo", "${fmtOrDash(rep.factoryFps, "%.0f")} → ${fmtOrDash(rep.uvFps, "%.0f")}")
-            SpecRow("GPU (início → fim)", "${rep.gpuTempStartC?.let { "%.1f".format(it) } ?: "—"} → ${rep.gpuTempEndC?.let { "%.1f".format(it) } ?: "—"} °C")
-            SpecRow("Blocos válidos", "${rep.blocksUsed} de ${rep.blocksTotal}")
-            SpecRow("Fonte", rep.source.label)
+            rep.idlePowerMw?.let { SpecRow(stringResource(R.string.dna_spec_no_3d), "${"%.2f".format(it / 1000)} W") }
+            SpecRow(stringResource(R.string.dna_spec_mj_frame), "${fmtOrDash(rep.factoryMjPerFrame, "%.2f")} → ${fmtOrDash(rep.uvMjPerFrame, "%.2f")} mJ")
+            SpecRow(stringResource(R.string.dna_spec_fps), "${fmtOrDash(rep.factoryFps, "%.0f")} → ${fmtOrDash(rep.uvFps, "%.0f")}")
+            SpecRow(stringResource(R.string.dna_spec_gpu_temp), "${rep.gpuTempStartC?.let { "%.1f".format(it) } ?: "—"} → ${rep.gpuTempEndC?.let { "%.1f".format(it) } ?: "—"} °C")
+            SpecRow(stringResource(R.string.dna_spec_blocks), stringResource(R.string.dna_blocks_val, rep.blocksUsed, rep.blocksTotal))
+            SpecRow(stringResource(R.string.dna_spec_source), rep.source.uiLabel())
         }
     }
     Spacer(Modifier.height(8.dp))
-    GlassMiniButton("Exportar PNG", pal.accent, enabled = !busy) {
+    GlassMiniButton(stringResource(R.string.dna_btn_export_png), pal.accent, enabled = !busy) {
         view.hapticConfirm()
         vm.exportSiliconDnaCard()
     }
     rep.exportedPath?.let { ep ->
         Spacer(Modifier.height(5.dp))
-        Text("Salvo em: $ep", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.accent2)
+        Text(stringResource(R.string.dna_saved_to, ep), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.accent2)
     }
 }

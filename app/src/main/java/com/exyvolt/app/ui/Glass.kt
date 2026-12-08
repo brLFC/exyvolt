@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.exyvolt.app.R
 import com.exyvolt.app.ui.theme.ExyPalette
 import com.exyvolt.app.ui.theme.LocalExyPalette
 import kotlin.math.abs
@@ -166,16 +168,17 @@ internal fun ClockRangeSlider(
     val loI = lo.coerceIn(0, last)
     val hiI = hi.coerceIn(loI, last)
 
+    val rangeDesc = stringResource(R.string.slider_cd_range, freqsKhz[loI] / 1000, freqsKhz[hiI] / 1000)
     Column(modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.4f)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
-            RangeValue("Mínimo", freqsKhz[loI], highlighted = active == THUMB_LO, alignEnd = false)
-            RangeValue("Máximo", freqsKhz[hiI], highlighted = active == THUMB_HI, alignEnd = true)
+            RangeValue(stringResource(R.string.slider_min), freqsKhz[loI], highlighted = active == THUMB_LO, alignEnd = false)
+            RangeValue(stringResource(R.string.slider_max), freqsKhz[hiI], highlighted = active == THUMB_HI, alignEnd = true)
         }
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(44.dp)
-                .semantics { contentDescription = "Faixa de clock: ${freqsKhz[loI] / 1000} a ${freqsKhz[hiI] / 1000} MHz" }
+                .semantics { contentDescription = rangeDesc }
                 .pointerInput(enabled, last) {
                     if (!enabled || last < 1) return@pointerInput
                     val inset = SLIDER_INSET.toPx()

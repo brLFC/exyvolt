@@ -22,7 +22,8 @@ data class SweepPointResult(
     val bestSafeMv: Double,
     val dropSteps: Int,
     val validatedRender: Boolean,
-    val status: String
+    val status: String,
+    val failedRender: Boolean = false
 )
 
 @Immutable
@@ -34,7 +35,9 @@ data class AutoSweepProgress(
     val results: List<SweepPointResult> = emptyList(),
     val logLines: List<String> = emptyList(),
     val fullAnalysisLog: String = "",
-    val recommendedCurvaText: String? = null
+    val recommendedCurvaText: String? = null,
+    val phaseUi: CoreText = CoreText.Res(CoreTextKey.SWEEP_READY),
+    val currentPointLabelUi: CoreText = CoreText.EMPTY
 )
 
 /**
@@ -187,7 +190,15 @@ class AutoSweepEngine(
             runCatching { logFile.appendText(msg + "\n") }
         }
 
-        fun emit(phase: String, label: String, frac: Float, recTxt: String? = null, running: Boolean = true) {
+        fun emit(
+            phase: String,
+            label: String,
+            frac: Float,
+            phaseUi: CoreText = CoreText.Raw(phase),
+            labelUi: CoreText = CoreText.Raw(label),
+            recTxt: String? = null,
+            running: Boolean = true
+        ) {
             onProgress(
                 AutoSweepProgress(
                     running = running,
@@ -197,7 +208,9 @@ class AutoSweepEngine(
                     results = results.toList(),
                     logLines = allLogs.takeLast(80),
                     fullAnalysisLog = allLogs.joinToString("\n"),
-                    recommendedCurvaText = recTxt
+                    recommendedCurvaText = recTxt,
+                    phaseUi = phaseUi,
+                    currentPointLabelUi = labelUi
                 )
             )
         }
@@ -218,8 +231,18 @@ class AutoSweepEngine(
         }
 
         val profile = ChipProfiles.current
-        require(profile.autoSweep) { unavailableReason(profile) }
-        emit("Preparando GPU", "Lendo fvmap e armando te_gguard...", 0.03f)
+        coreRequire(
+            profile.autoSweep,
+            uiText = { CoreText.Res(CoreTextKey.SWEEP_UNAVAILABLE_CHIP, profile.name) },
+            debugMessage = { unavailableReason(profile) }
+        )
+        emit(
+            "Preparando GPU",
+            "Lendo fvmap e armando te_gguard...",
+            0.03f,
+            phaseUi = CoreText.Res(CoreTextKey.SWEEP_PHASE_PREPARING),
+            labelUi = CoreText.Res(CoreTextKey.SWEEP_DETAIL_PREPARING)
+        )
         repo.disableGpuMods()
         val live = repo.readLiveFvmap()
         val g3d = live.points.filter { it.domain == "G3D" }.sortedBy { it.index }
@@ -261,7 +284,11 @@ class AutoSweepEngine(
 
         try {
             val rGuard = shell.exec("insmod ${RootShell.shellQuote(guardKo)}")
-            require(rGuard.isSuccess) { "Falha ao armar te_gguard: ${rGuard.stderr}" }
+            coreRequire(
+                rGuard.isSuccess,
+                uiText = { CoreText.Res(CoreTextKey.SWEEP_ERR_GUARD_ARM, rGuard.stderrText) },
+                debugMessage = { "Falha ao armar te_gguard: ${rGuard.stderr}" }
+            )
 
             // Open one persistent EGL context for all of Phase 1.
             withContext(glDispatcher) { runner.open() }
@@ -343,7 +370,13 @@ class AutoSweepEngine(
                 while (st <= maxSt) {
                     if (!coroutineContext.isActive) break
                     val testUv = target.stockUv - st * HardwareSpec.STEP_UV
-                    emit("Fase 1 · Varredura", "$mhz MHz @ ${mv(testUv)} mV (-$st)", frac)
+                    emit(
+                        "Fase 1 · Varredura",
+                        "$mhz MHz @ ${mv(testUv)} mV (-$st)",
+                        frac,
+                        phaseUi = CoreText.Res(CoreTextKey.SWEEP_PHASE_1),
+                        labelUi = CoreText.Res(CoreTextKey.SWEEP_DETAIL_P1_STEP, mhz, mv(testUv), st)
+                    )
 
                     // Allow 120 ms for Compose RenderThread to finish the progress bar frame.
                     delay(120L)
@@ -400,7 +433,13 @@ class AutoSweepEngine(
                                 // Wait for the GPU to settle, recreate the EGL context, and retry baseline once.
                                 baselineRetried = true
                                 log("[$mhz st=0] baseline falhou ($why): recria o contexto EGL e repete")
-                                emit("Fase 1 · Varredura", "$mhz MHz · esperando a GPU se recuperar", frac)
+                                emit(
+                                    "Fase 1 · Varredura",
+                                    "$mhz MHz · esperando a GPU se recuperar",
+                                    frac,
+                                    phaseUi = CoreText.Res(CoreTextKey.SWEEP_PHASE_1),
+                                    labelUi = CoreText.Res(CoreTextKey.SWEEP_DETAIL_P1_RECOVER, mhz)
+                                )
                                 settleGuard()
                                 withContext(glDispatcher) {
                                     runner.close()
@@ -506,7 +545,13 @@ class AutoSweepEngine(
                             uv = target.stockUv - deepestApplied * HardwareSpec.STEP_UV, stage = SweepCrash.STAGE_SETTLE, fingerprint = fp
                         )
                     )
-                    emit("Fase 1 · Varredura", "$mhz MHz · conferindo a guarda", frac)
+                    emit(
+                        "Fase 1 · Varredura",
+                        "$mhz MHz · conferindo a guarda",
+                        frac,
+                        phaseUi = CoreText.Res(CoreTextKey.SWEEP_PHASE_1),
+                        labelUi = CoreText.Res(CoreTextKey.SWEEP_DETAIL_P1_GUARD, mhz)
+                    )
                     settleGuard()?.let { c ->
                         guardFail(c, deepestApplied, late = true)
                         log("  -> $stopReason: este passo e os mais fundos reprovam")
@@ -575,7 +620,13 @@ class AutoSweepEngine(
                         while (coroutineContext.isActive) {
                             val curUv = plan.voltageAt(target, targetsUv)
                             val suffix = if (bumps > 0) " (+$bumps)" else ""
-                            emit("Fase 2 · Validação 3D", "${item.mhz} MHz @ ${mv(curUv)} mV$suffix", frac)
+                            emit(
+                                "Fase 2 · Validação 3D",
+                                "${item.mhz} MHz @ ${mv(curUv)} mV$suffix",
+                                frac,
+                                phaseUi = CoreText.Res(CoreTextKey.SWEEP_PHASE_2),
+                                labelUi = CoreText.Res(CoreTextKey.SWEEP_DETAIL_P2_STEP, item.mhz, mv(curUv), suffix)
+                            )
 
                             writeBreadcrumb(
                                 SweepCrash.Breadcrumb(
@@ -591,7 +642,13 @@ class AutoSweepEngine(
                             var fired = pollGuard() != null
                             if (r3d.ok && !fired) {
                                 // Keep curve active through sgpu's job timeout so late hangs blame this clock.
-                                emit("Fase 2 · Validação 3D", "${item.mhz} MHz @ ${mv(curUv)} mV$suffix · conferindo a guarda", frac)
+                                emit(
+                                    "Fase 2 · Validação 3D",
+                                    "${item.mhz} MHz @ ${mv(curUv)} mV$suffix · conferindo a guarda",
+                                    frac,
+                                    phaseUi = CoreText.Res(CoreTextKey.SWEEP_PHASE_2),
+                                    labelUi = CoreText.Res(CoreTextKey.SWEEP_DETAIL_P2_GUARD, item.mhz, mv(curUv), suffix)
+                                )
                                 fired = settleGuard() != null
                             }
 
@@ -637,7 +694,8 @@ class AutoSweepEngine(
                                 validated && bumps == 0 -> "validado 3D (${frames}q, 0 erros)"
                                 validated -> "validado 3D após +$bumps passo(s)"
                                 else -> "falhou 3D ($lastError) -> fábrica"
-                            }
+                            },
+                            failedRender = !validated
                         )
                     }
                     // Backing off one clock may raise shared fvmap points used by others: refresh final voltages.
@@ -665,7 +723,9 @@ class AutoSweepEngine(
                 results = results.toList(),
                 logLines = allLogs.takeLast(80),
                 fullAnalysisLog = allLogs.joinToString("\n"),
-                recommendedCurvaText = curvaText
+                recommendedCurvaText = curvaText,
+                phaseUi = CoreText.Res(CoreTextKey.SWEEP_DONE),
+                currentPointLabelUi = CoreText.Res(CoreTextKey.SWEEP_DETAIL_CURVE_READY)
             )
             onProgress(done)
             return@withContext done

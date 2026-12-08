@@ -1,24 +1,32 @@
 package com.exyvolt.app.ui
 
+import androidx.annotation.StringRes
+import com.exyvolt.app.R
+
 /**
  * Cards available on the customizable Dashboard. [half] = half-width (two side by side).
  * The id is persisted in SharedPreferences: never rename an existing id.
  */
-enum class DashCard(val id: String, val title: String, val hint: String, val half: Boolean = false) {
-    GPU_CURVE("gpu_curve", "Curva da GPU", "Gráfico e chave fábrica / undervolt"),
-    CPU_PRIME("cpu_prime", "Prime", "Clock e temperatura do núcleo Prime", half = true),
-    POWER("power", "Energia", "Potência da bateria agora", half = true),
-    SIOP("siop", "SIOP e carga", "Limite de pele e pausa de carga", half = true),
-    CURVE_STATUS("curve_status", "Curva", "Origem, te_gguard e boot", half = true),
-    POWER_BLOCKS("power_blocks", "Potência por bloco", "GPU, Prime e clusters em W"),
-    TEMPS("temps", "Temperaturas", "Prime, GPU e bateria", half = true),
-    BATTERY("battery", "Bateria", "Carga, temperatura e corrente", half = true),
-    GPU("gpu", "GPU", "Clock, faixa e governador", half = true),
-    MEMORY("memory", "Memória e cache", "Clock da MIF e do DSU", half = true),
-    CPU_CLUSTERS("cpu_clusters", "Clusters", "Clock e temperatura de cada cluster"),
-    SILICON("silicon", "Silício", "Margem do chip na referência", half = true),
-    DNA("dna", "Silicon DNA", "Economia medida da curva", half = true),
-    SHORTCUTS("shortcuts", "Atalhos", "Sweep, Avançado, Silício e log");
+enum class DashCard(
+    val id: String,
+    @StringRes val titleRes: Int,
+    @StringRes val hintRes: Int,
+    val half: Boolean = false
+) {
+    GPU_CURVE("gpu_curve", R.string.dash_card_gpu_curve_title, R.string.dash_card_gpu_curve_hint),
+    CPU_PRIME("cpu_prime", R.string.dash_card_cpu_prime_title, R.string.dash_card_cpu_prime_hint, half = true),
+    POWER("power", R.string.dash_card_power_title, R.string.dash_card_power_hint, half = true),
+    SIOP("siop", R.string.dash_card_siop_title, R.string.dash_card_siop_hint, half = true),
+    CURVE_STATUS("curve_status", R.string.dash_card_curve_status_title, R.string.dash_card_curve_status_hint, half = true),
+    POWER_BLOCKS("power_blocks", R.string.dash_card_power_blocks_title, R.string.dash_card_power_blocks_hint),
+    TEMPS("temps", R.string.dash_card_temps_title, R.string.dash_card_temps_hint, half = true),
+    BATTERY("battery", R.string.dash_card_battery_title, R.string.dash_card_battery_hint, half = true),
+    GPU("gpu", R.string.dash_card_gpu_title, R.string.dash_card_gpu_hint, half = true),
+    MEMORY("memory", R.string.dash_card_memory_title, R.string.dash_card_memory_hint, half = true),
+    CPU_CLUSTERS("cpu_clusters", R.string.dash_card_cpu_clusters_title, R.string.dash_card_cpu_clusters_hint),
+    SILICON("silicon", R.string.dash_card_silicon_title, R.string.dash_card_silicon_hint, half = true),
+    DNA("dna", R.string.dash_card_dna_title, R.string.dash_card_dna_hint, half = true),
+    SHORTCUTS("shortcuts", R.string.dash_card_shortcuts_title, R.string.dash_card_shortcuts_hint);
 
     companion object {
         val DEFAULT = listOf(GPU_CURVE, CPU_PRIME, POWER, SIOP, CURVE_STATUS)

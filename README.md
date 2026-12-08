@@ -5,7 +5,7 @@ English | [Português (BR)](README.pt-BR.md)
 Voltage, frequency, governor, and power/thermal manager for rooted Samsung Exynos devices, built with Kotlin and Jetpack Compose.
 
 > [!NOTE]
-> **Beta status (`0.0.1-beta`)**: ExyVolt directly interacts with Exynos DVFS voltage tables (`fvmap`), thermal policies, and kernel modules. Review [SECURITY.md](SECURITY.md) before applying any voltage or thermal changes. In-app UI strings are currently in Brazilian Portuguese; English localization is planned for a future beta release.
+> **Beta status (`0.0.3-beta`)**: ExyVolt directly interacts with Exynos DVFS voltage tables (`fvmap`), thermal policies, and kernel modules. Review [SECURITY.md](SECURITY.md) before applying any voltage or thermal changes.
 
 ## Supported Devices & SoCs
 
@@ -40,8 +40,8 @@ ExyVolt bundles GKI kernel modules scoped to specific Exynos SoCs and Android GK
 - **Auto-Adapt & Support Log**:
   - Automatically patches bundled `.ko` files inside app storage (ELF64 `vermagic` and KMI symbol CRCs harvested from device vendor/system modules) and verifies load/unload with the running kernel before unlocking hardware controls.
   - Exports a sanitized, read-only support log for troubleshooting and porting new Exynos SoCs.
-- **Customizable Dashboard**:
-  - Frosted-glass UI with reorderable cards and a live 8-bit MHz-vs-mV GPU voltage oscilloscope.
+- **Customizable Bilingual Dashboard**:
+  - Frosted-glass UI with reorderable cards, a live 8-bit MHz-vs-mV GPU voltage oscilloscope, and full **English** (default fallback) and **Brazilian Portuguese** UI localization following the Android system language.
 
 ## Kernel Modules & Source Transparency
 

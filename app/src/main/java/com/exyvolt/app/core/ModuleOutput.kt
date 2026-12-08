@@ -70,6 +70,22 @@ object ModuleOutput {
         else -> null
     }
 
+    /** Localizable counterpart of [summary] for the onboarding validation card. */
+    fun summaryUi(module: String, params: Map<String, String>, kmsg: List<String>): CoreText? = when (module) {
+        "te_curve" -> curveStatus(params["table"])?.let { st ->
+            if (st.startsWith("ok")) {
+                val pts = curvePoints(params["table"])
+                CoreText.Res(CoreTextKey.MODOUT_CURVE_OK, pts.values.sum(), pts.size)
+            } else {
+                CoreText.Res(CoreTextKey.MODOUT_CURVE_ERR, st)
+            }
+        }
+        "te_gguard" -> params["status"]?.lineSequence()?.firstOrNull()?.trim()?.ifEmpty { null }?.let { CoreText.Raw(it) }
+        "te_asv" -> kmsg.count { "te_asv G " in it }.takeIf { it > 0 }?.let { CoreText.Res(CoreTextKey.MODOUT_ASV_GROUPS, it) }
+        "te_rail" -> kmsg.count { "te_rail R " in it || "te_rail V " in it }.takeIf { it > 0 }?.let { CoreText.Res(CoreTextKey.MODOUT_RAILS_READ, it) }
+        else -> null
+    }
+
     /** Whether te_curve read the table and passed its validation checks ("S ok ..."). */
     fun curveValidated(params: Map<String, String>): Boolean = curveStatus(params["table"])?.startsWith("ok") == true
 }

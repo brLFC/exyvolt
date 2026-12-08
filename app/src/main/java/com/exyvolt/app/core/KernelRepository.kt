@@ -392,6 +392,8 @@ class KernelRepository(
 
     private fun insmodError(mod: String, r: ShellResult): String = KmiMath.explainInsmodFailure(mod, r.stderr)
 
+    private fun insmodErrorUi(mod: String, r: ShellResult): CoreText = KmiMath.explainInsmodFailureUi(mod, r.stderr)
+
     data class KernelModuleTest(
         val module: String,
         val status: Status,
@@ -399,12 +401,17 @@ class KernelRepository(
         /** Module parameters read while loaded (te_curve "table", te_gguard "status"). */
         val params: Map<String, String> = emptyMap(),
         /** Kernel log lines emitted by the module during load (timestamps stripped). */
-        val kmsg: List<String> = emptyList()
+        val kmsg: List<String> = emptyList(),
+        /** Localizable counterpart of [detail] for UI rendering. */
+        val detailUi: CoreText = CoreText.Raw(detail)
     ) {
         enum class Status { ACCEPTED, IN_USE, REJECTED, SKIPPED }
 
         /** Single-line summary of what the module read; null if none. */
         val summary: String? get() = ModuleOutput.summary(module, params, kmsg)
+
+        /** Localizable counterpart of [summary] for UI rendering. */
+        val summaryUi: CoreText? get() = ModuleOutput.summaryUi(module, params, kmsg)
     }
 
     /**
@@ -420,20 +427,49 @@ class KernelRepository(
         return TEST_ORDER.filter { it in active }.map { mod ->
             when {
                 mod in loaded ->
-                    KernelModuleTest(mod, KernelModuleTest.Status.IN_USE, "já carregado: aceito pelo kernel")
-                legacy.isNotEmpty() && (mod == "te_curve" || mod == "te_gguard") ->
-                    KernelModuleTest(mod, KernelModuleTest.Status.SKIPPED, "${legacy.joinToString(", ")} (outra ferramenta) está carregado")
+                    KernelModuleTest(
+                        mod,
+                        KernelModuleTest.Status.IN_USE,
+                        "já carregado: aceito pelo kernel",
+                        detailUi = CoreText.Res(CoreTextKey.MODTEST_IN_USE)
+                    )
+                legacy.isNotEmpty() && (mod == "te_curve" || mod == "te_gguard") -> {
+                    val names = legacy.joinToString(", ")
+                    KernelModuleTest(
+                        mod,
+                        KernelModuleTest.Status.SKIPPED,
+                        "$names (outra ferramenta) está carregado",
+                        detailUi = CoreText.Res(CoreTextKey.MODTEST_CONFLICTING, names)
+                    )
+                }
                 else -> {
                     val ko = runSuspendCatching { resolveModulePath(mod) }.getOrElse { e ->
-                        return@map KernelModuleTest(mod, KernelModuleTest.Status.REJECTED, e.message ?: "sem arquivo adaptado")
+                        return@map KernelModuleTest(
+                            mod,
+                            KernelModuleTest.Status.REJECTED,
+                            e.message ?: "sem arquivo adaptado",
+                            detailUi = e.toCoreText(CoreText.Res(CoreTextKey.MODTEST_NO_ADAPTED_FILE))
+                        )
                     }
                     onModule(mod)
                     val r = loadReadUnload(mod, ko)
                     if (r.isSuccess) {
                         val probe = ModuleOutput.parse(r.stdout)
-                        KernelModuleTest(mod, KernelModuleTest.Status.ACCEPTED, "carregado e descarregado", probe.params, probe.kmsg)
+                        KernelModuleTest(
+                            mod,
+                            KernelModuleTest.Status.ACCEPTED,
+                            "carregado e descarregado",
+                            probe.params,
+                            probe.kmsg,
+                            detailUi = CoreText.Res(CoreTextKey.MODTEST_LOADED_UNLOADED)
+                        )
                     } else {
-                        KernelModuleTest(mod, KernelModuleTest.Status.REJECTED, insmodError(mod, r))
+                        KernelModuleTest(
+                            mod,
+                            KernelModuleTest.Status.REJECTED,
+                            insmodError(mod, r),
+                            detailUi = insmodErrorUi(mod, r)
+                        )
                     }
                 }
             }
@@ -485,14 +521,18 @@ class KernelRepository(
      * Unloads only third-party GPU modules (leaving user's te_curve/te_gguard alone) and cycles GPU
      * devfreq back to stock so the kernel load test can probe te_curve.
      */
-    suspend fun unloadLegacyGpuModules(): String {
+    suspend fun unloadLegacyGpuModules(): CoreText {
         val legacy = loadedLegacyGpuModules()
-        if (legacy.isEmpty()) return "Nenhum módulo de outra ferramenta carregado."
+        if (legacy.isEmpty()) return CoreText.Res(CoreTextKey.REPO_LEGACY_NONE)
         shell.exec(legacy.joinToString("; ") { "rmmod $it || true" })
         cycleGpuDevfreq()
         val left = loadedLegacyGpuModules()
-        require(left.isEmpty()) { "O kernel não descarregou ${left.joinToString(", ")}: reinicie sem o módulo da outra ferramenta." }
-        return "${legacy.joinToString(", ")} descarregado."
+        coreRequire(
+            left.isEmpty(),
+            uiText = { CoreText.Res(CoreTextKey.REPO_LEGACY_UNLOAD_FAIL, left.joinToString(", ")) },
+            debugMessage = { "O kernel não descarregou ${left.joinToString(", ")}: reinicie sem o módulo da outra ferramenta." }
+        )
+        return CoreText.Res(CoreTextKey.REPO_LEGACY_UNLOADED, legacy.joinToString(", "))
     }
 
     /** Read-only device collection for SupportLog (one su call, up to 60 s; ~15 s on 2600). */
@@ -595,24 +635,32 @@ class KernelRepository(
         shell.exec("[ -f $q ] && cp -f $q ${RootShell.shellQuote("$curvaPath.bak")} || true")
     }
 
-    suspend fun saveCustomCurva(curvaText: String): String {
+    suspend fun saveCustomCurva(curvaText: String): CoreText {
         FvmapMath.parseCurvaText(curvaText)
         shell.exec("mkdir -p ${RootShell.shellQuote(dataDir)}")
         backupCurva()
         val res = shell.writeFile(curvaPath, curvaText)
-        require(res.isSuccess) { "Falha ao gravar curva.txt: ${res.stderr}" }
-        return "Curva salva em curva.txt (anterior guardada em curva.txt.bak)."
+        coreRequire(
+            res.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.REPO_CURVA_SAVE_FAILED, res.stderrText) },
+            debugMessage = { "Falha ao gravar curva.txt: ${res.stderr}" }
+        )
+        return CoreText.Res(CoreTextKey.REPO_CURVA_SAVED)
     }
 
     /** Current curva.txt contents (null if absent). Pure read with no hardware side effects. */
     suspend fun readCurvaText(): String? = shell.readFile(curvaPath)
 
     /** Deletes curva.txt (backed up in curva.txt.bak). UV remains off until a new Sweep runs. */
-    suspend fun deleteCurva(): String {
+    suspend fun deleteCurva(): CoreText {
         backupCurva()
         val res = shell.exec("rm -f ${RootShell.shellQuote(curvaPath)}")
-        require(res.isSuccess) { "Falha ao apagar curva.txt: ${res.stderr}" }
-        return "Curva apagada (cópia em curva.txt.bak). Rode o Sweep para medir uma nova."
+        coreRequire(
+            res.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.REPO_CURVA_DELETE_FAILED, res.stderrText) },
+            debugMessage = { "Falha ao apagar curva.txt: ${res.stderr}" }
+        )
+        return CoreText.Res(CoreTextKey.REPO_CURVA_DELETED)
     }
 
     /**
@@ -635,16 +683,30 @@ class KernelRepository(
      */
     private fun requireUsableCurva(raw: String, liveG3d: List<FvPoint>): List<CurvaPoint> {
         val src = FvmapMath.detectCurvaSource(raw)
-        require(src.calibrated) {
-            when (src.origin) {
-                CurvaOrigin.LEGACY -> "A curva salva é a curva de testes de versões antigas, medida em outro aparelho. Rode o Sweep."
-                CurvaOrigin.MISSING -> NO_CURVE_MESSAGE
-                else -> "A curva salva não veio do Sweep deste aparelho. Rode o Sweep."
+        coreRequire(
+            src.calibrated,
+            uiText = {
+                CoreText.Res(
+                    when (src.origin) {
+                        CurvaOrigin.LEGACY -> CoreTextKey.REPO_CURVA_LEGACY
+                        CurvaOrigin.MISSING -> CoreTextKey.REPO_CURVA_MISSING
+                        else -> CoreTextKey.REPO_CURVA_NOT_FROM_SWEEP
+                    }
+                )
+            },
+            debugMessage = {
+                when (src.origin) {
+                    CurvaOrigin.LEGACY -> "A curva salva é a curva de testes de versões antigas, medida em outro aparelho. Rode o Sweep."
+                    CurvaOrigin.MISSING -> NO_CURVE_MESSAGE
+                    else -> "A curva salva não veio do Sweep deste aparelho. Rode o Sweep."
+                }
             }
-        }
-        require(src.matches(FvmapMath.fvmapFingerprint(liveG3d)) != false) {
-            "Esta curva foi medida com outra tabela de fábrica (outro chip ou outro firmware). Rode o Sweep de novo."
-        }
+        )
+        coreRequire(
+            src.matches(FvmapMath.fvmapFingerprint(liveG3d)) != false,
+            uiText = { CoreText.Res(CoreTextKey.REPO_CURVA_FINGERPRINT_MISMATCH) },
+            debugMessage = { "Esta curva foi medida com outra tabela de fábrica (outro chip ou outro firmware). Rode o Sweep de novo." }
+        )
         return FvmapMath.parseCurvaText(raw)
     }
 
@@ -653,11 +715,11 @@ class KernelRepository(
         if (!loaded) {
             val ko = resolveModulePath("te_curve")
             val ins = insmodDiagnosed("te_curve", ko)
-            require(ins.isSuccess) { insmodError("te_curve", ins) }
+            coreRequire(ins.isSuccess, { insmodErrorUi("te_curve", ins) }) { insmodError("te_curve", ins) }
         }
         return try {
             val raw = shell.readFile("/sys/module/te_curve/parameters/table")
-                ?: error("Não foi possível ler /sys/module/te_curve/parameters/table.")
+                ?: coreError(CoreTextKey.REPO_CURVA_TABLE_UNREADABLE, "Não foi possível ler /sys/module/te_curve/parameters/table.")
             FvmapMath.parseTeCurveTable(raw)
         } finally {
             if (!loaded) shell.exec("rmmod te_curve 2>/dev/null || true")
@@ -669,8 +731,8 @@ class KernelRepository(
      * Applies the GPU UV curve armed with te_gguard. Without argument uses curva.txt; with
      * [curvaText] applies it WITHOUT saving (caller saves only after 15 s confirmation).
      */
-    suspend fun applyGpuCurve(curvaText: String? = null): String {
-        val raw = curvaText ?: shell.readFile(curvaPath) ?: error(NO_CURVE_MESSAGE)
+    suspend fun applyGpuCurve(curvaText: String? = null): CoreText {
+        val raw = curvaText ?: shell.readFile(curvaPath) ?: coreError(CoreTextKey.REPO_CURVA_MISSING, NO_CURVE_MESSAGE)
         unloadConflictingGpu()
         val g3d = readLiveFvmap().points.filter { it.domain == "G3D" }
         val curva = requireUsableCurva(raw, g3d)
@@ -679,15 +741,18 @@ class KernelRepository(
         val guardKo = resolveModulePath("te_gguard")
         val curveKo = resolveModulePath("te_curve")
         val rGuard = insmodDiagnosed("te_gguard", guardKo)
-        require(rGuard.isSuccess) { insmodError("te_gguard", rGuard) }
+        coreRequire(rGuard.isSuccess, { insmodErrorUi("te_gguard", rGuard) }) { insmodError("te_gguard", rGuard) }
 
         val rCurve = insmodDiagnosed("te_curve", curveKo, "g3d=$spec")
         if (!rCurve.isSuccess) {
             shell.exec("rmmod te_gguard 2>/dev/null || true")
-            error("${insmodError("te_curve", rCurve)} (guarda descarregada)")
+            coreError(
+                CoreText.Res(CoreTextKey.REPO_CURVA_INSMOD_GUARD_UNLOADED, insmodErrorUi("te_curve", rCurve)),
+                "${insmodError("te_curve", rCurve)} (guarda descarregada)"
+            )
         }
         cycleGpuDevfreq(ChipProfiles.current.gpuMaxKhz)
-        return "Curva sem perda ativa com te_gguard | g3d=$spec"
+        return CoreText.Res(CoreTextKey.REPO_CURVA_APPLIED_GUARD, spec)
     }
 
     // --- Silicon DNA: fine-grained GPU control during Stock vs UV test ---
@@ -696,7 +761,7 @@ class KernelRepository(
     data class UsableCurve(val g3d: List<FvPoint>, val steps: List<Int>, val spec: String)
 
     suspend fun loadUsableCurve(): UsableCurve {
-        val raw = shell.readFile(curvaPath) ?: error(NO_CURVE_MESSAGE)
+        val raw = shell.readFile(curvaPath) ?: coreError(CoreTextKey.REPO_CURVA_MISSING, NO_CURVE_MESSAGE)
         val g3d = readLiveFvmap().points.filter { it.domain == "G3D" }.sortedBy { it.index }
         val curva = requireUsableCurva(raw, g3d)
         val steps = FvmapMath.computeCurveSteps(g3d, curva)
@@ -754,7 +819,7 @@ class KernelRepository(
         unloadConflictingGpu()
         val guardKo = resolveModulePath("te_gguard")
         val r = insmodDiagnosed("te_gguard", guardKo)
-        require(r.isSuccess) { insmodError("te_gguard", r) }
+        coreRequire(r.isSuccess, { insmodErrorUi("te_gguard", r) }) { insmodError("te_gguard", r) }
     }
 
     /**
@@ -763,19 +828,32 @@ class KernelRepository(
      */
     suspend fun setTestCurve(uv: Boolean, spec: String, lockKhz: Int, viaKhz: Int) {
         val toggle = if (uv) {
-            require(spec.matches(stepsParamRe)) { "Parâmetro de curva inválido." }
+            coreRequire(spec.matches(stepsParamRe), { CoreText.Res(CoreTextKey.REPO_CURVA_INVALID_PARAM) }) { "Parâmetro de curva inválido." }
             "lsmod | grep -q '^te_curve ' || insmod ${RootShell.shellQuote(resolveModulePath("te_curve"))} g3d=$spec || exit 3"
         } else {
             "lsmod | grep -q '^te_curve ' && { rmmod te_curve || exit 3; }"
         }
         val r = shell.exec("$toggle\n${relockScript(lockKhz, viaKhz)}")
-        require(r.isSuccess) { "Falha ao trocar ${if (uv) "para a curva UV" else "para a fábrica"}: ${r.stderr}" }
+        coreRequire(
+            r.isSuccess,
+            uiText = {
+                CoreText.Res(
+                    if (uv) CoreTextKey.REPO_CURVA_SWITCH_FAILED_UV else CoreTextKey.REPO_CURVA_SWITCH_FAILED_STOCK,
+                    r.stderrText
+                )
+            },
+            debugMessage = { "Falha ao trocar ${if (uv) "para a curva UV" else "para a fábrica"}: ${r.stderr}" }
+        )
     }
 
     /** Locks GPU at [lockKhz] via [viaKhz] (min=max at both). */
     suspend fun lockGpuForTest(lockKhz: Int, viaKhz: Int) {
         val r = shell.exec(relockScript(lockKhz, viaKhz))
-        require(r.isSuccess) { "Falha ao travar o clock da GPU: ${r.stderr}" }
+        coreRequire(
+            r.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.REPO_GPU_LOCK_FAILED, r.stderrText) },
+            debugMessage = { "Falha ao travar o clock da GPU: ${r.stderr}" }
+        )
     }
 
     private fun relockScript(lockKhz: Int, viaKhz: Int): String {
@@ -821,10 +899,10 @@ class KernelRepository(
     }
 
 
-    suspend fun disableGpuMods(): String {
+    suspend fun disableGpuMods(): CoreText {
         unloadConflictingGpu()
         cycleGpuDevfreq()
-        return "GPU restaurada para curva e clocks de fábrica."
+        return CoreText.Res(CoreTextKey.REPO_GPU_RESTORED_STOCK)
     }
 
 
@@ -900,10 +978,14 @@ class KernelRepository(
      * governor clears sgpu's internal `governor_data` pointer, causing a NULL-deref kernel panic
      * when multimedia/AI writes `/sys/kernel/gpu/gpu_mm_min_clock`.
      */
-    suspend fun setGpuGovernor(governor: String): String {
+    suspend fun setGpuGovernor(governor: String): CoreText {
         val res = shell.writeFile("${HardwareSpec.GPU_DEVFREQ_DIR}/governor", governor)
-        require(res.isSuccess) { "Falha ao definir governador GPU: ${res.stderr}" }
-        return "Governador GPU: $governor"
+        coreRequire(
+            res.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.REPO_GPU_GOV_SET_FAILED, res.stderrText) },
+            debugMessage = { "Falha ao definir governador GPU: ${res.stderr}" }
+        )
+        return CoreText.Res(CoreTextKey.REPO_GPU_GOV_SET, governor)
     }
 
     /** Reads sgpu governor info: devfreq governor, sub-governor, parameters, and dvfs_table. */
@@ -943,15 +1025,24 @@ class KernelRepository(
     }
 
     /** Switches sgpu sub-governor (volatile until reboot) and verifies the change took effect. */
-    suspend fun setGpuSubGovernor(name: String): String {
+    suspend fun setGpuSubGovernor(name: String): CoreText {
         val path = "${HardwareSpec.GPU_DEVFREQ_DIR}/interface/governor"
         val res = shell.writeFile(path, name)
-        require(res.isSuccess) {
-            "Falha ao trocar o governador da GPU: ${res.stderr.ifBlank { "o sgpu_governor precisa estar ativo" }}"
-        }
+        coreRequire(
+            res.isSuccess,
+            uiText = {
+                val err = if (res.stderr.isBlank() && res.stderrUi == null) CoreText.Res(CoreTextKey.REPO_GPU_SUBGOV_NEED_SGPU) else res.stderrText
+                CoreText.Res(CoreTextKey.REPO_GPU_SUBGOV_SET_FAILED, err)
+            },
+            debugMessage = { "Falha ao trocar o governador da GPU: ${res.stderr.ifBlank { "o sgpu_governor precisa estar ativo" }}" }
+        )
         val now = shell.readFile(path)?.trim()
-        require(now == name) { "A GPU continuou em '${now ?: "?"}' em vez de '$name'." }
-        return "Governador da GPU: $name"
+        coreRequire(
+            now == name,
+            uiText = { CoreText.Res(CoreTextKey.REPO_GPU_SUBGOV_UNCHANGED, now ?: "?", name) },
+            debugMessage = { "A GPU continuou em '${now ?: "?"}' em vez de '$name'." }
+        )
+        return CoreText.Res(CoreTextKey.REPO_GPU_GOV_SET, name)
     }
 
     private suspend fun readGpuDvfsTable(): List<GpuDvfsLevel> =
@@ -974,6 +1065,7 @@ class KernelRepository(
      */
     suspend fun readSiliconReport(): SiliconReport {
         val notes = mutableListOf<String>()
+        val noteTexts = mutableListOf<CoreText>()
         val chipRaw = shell.exec(
             "for f in product_id evt_ver lot_id; do echo \"\$f=\$(cat /sys/devices/system/chip-id/\$f 2>/dev/null)\"; done; " +
                 "echo \"soc_id=\$(cat /sys/devices/soc0/soc_id 2>/dev/null)\"; echo \"bl=\$(getprop ro.boot.bootloader)\""
@@ -985,13 +1077,17 @@ class KernelRepository(
         }
 
         val asvLines = runSuspendCatching { runReadOnlyDiagModule("te_asv", "te_asv").map { it.substringAfter("te_asv").trim() } }
-        asvLines.exceptionOrNull()?.let { notes += "Fusíveis ASV indisponíveis: ${it.message}" }
+        asvLines.exceptionOrNull()?.let { exc ->
+            notes += "Fusíveis ASV indisponíveis: ${exc.message}"
+            noteTexts += CoreText.Res(CoreTextKey.REPO_SILICON_NOTE_ASV_UNAVAILABLE, exc.toCoreText(CoreText.Res(CoreTextKey.KMI_ERR_UNKNOWN)))
+        }
         val rawAsv = asvLines.getOrNull().orEmpty().joinToString("\n")
         val te = SiliconMath.parseTeAsv(rawAsv)
         val profile = ChipProfiles.current
         if (!profile.siliconDecode) {
             notes += "${profile.name}: por enquanto o Silício usa os grupos ASV do kernel e confere a tabela com a OPP do boot. " +
                 "A decodificação dos fusíveis e as tabelas de referência do ECT ainda não foram mapeadas neste chip."
+            noteTexts += CoreText.Res(CoreTextKey.REPO_SILICON_NOTE_DECODE_PENDING, profile.name)
         }
         val version = if (profile.siliconDecode) {
             te.words[3]?.let { SiliconMath.decodeHeader(it, profile.asvLayout).tableVersion }
@@ -999,11 +1095,17 @@ class KernelRepository(
 
         val ect = version?.let { v ->
             runSuspendCatching { readEctSilicon(v, chip["bl"].orEmpty(), profile) }
-                .onFailure { notes += "Referência do ECT indisponível: ${it.message}" }
+                .onFailure { exc ->
+                    notes += "Referência do ECT indisponível: ${exc.message}"
+                    noteTexts += CoreText.Res(CoreTextKey.REPO_SILICON_NOTE_ECT_UNAVAILABLE, exc.toCoreText(CoreText.Res(CoreTextKey.KMI_ERR_UNKNOWN)))
+                }
                 .getOrNull()
         }
         val fv = runSuspendCatching { readLiveFvmap().points }
-            .onFailure { notes += "Tensão de fábrica (fvmap) indisponível: ${it.message}" }
+            .onFailure { exc ->
+                notes += "Tensão de fábrica (fvmap) indisponível: ${exc.message}"
+                noteTexts += CoreText.Res(CoreTextKey.REPO_SILICON_NOTE_FVMAP_UNAVAILABLE, exc.toCoreText(CoreText.Res(CoreTextKey.KMI_ERR_UNKNOWN)))
+            }
             .getOrDefault(emptyList())
         val gpuTable = runSuspendCatching { readGpuDvfsTable() }.getOrDefault(emptyList()).associate { it.khz to it.uv }
         val boot = runSuspendCatching { readBootVoltTables() }.getOrDefault(emptyMap())
@@ -1011,7 +1113,7 @@ class KernelRepository(
         // Stock snapshot is bound to bootloader + SoC (ECT and fvmap can change across bootloaders).
         val stockKey = "${chip["bl"].orEmpty()}|${chip["soc_id"].orEmpty()}"
         val snapshot = loadStockSnapshot(stockKey)
-        val report = SiliconMath.buildReport(chip, te, ect, fv, gpuTable, rawAsv, notes, boot, snapshot, profile)
+        val report = SiliconMath.buildReport(chip, te, ect, fv, gpuTable, rawAsv, notes, boot, snapshot, profile, noteTexts)
         if (report.cleanStock.isNotEmpty()) saveStockSnapshot(stockKey, snapshot + report.cleanStock)
         return report
     }
@@ -1056,9 +1158,16 @@ class KernelRepository(
         }
         val res = shell.exec(ectExtractScript(version, profile))
         val parsed = SiliconMath.parseEctExtract(res.stdout, version, profile)
-        require(parsed.hasAnyData) {
-            if (res.stdout.contains("#ERR")) "o debugfs não montou para ler o ECT" else "tabelas ASV v$version ausentes no ECT"
-        }
+        coreRequire(
+            parsed.hasAnyData,
+            uiText = {
+                if (res.stdout.contains("#ERR")) CoreText.Res(CoreTextKey.REPO_ECT_DEBUGFS_FAILED)
+                else CoreText.Res(CoreTextKey.REPO_ECT_TABLES_MISSING, version)
+            },
+            debugMessage = {
+                if (res.stdout.contains("#ERR")) "o debugfs não montou para ler o ECT" else "tabelas ASV v$version ausentes no ECT"
+            }
+        )
         runCatching { ectCacheFile.writeText(key + "\n" + res.stdout + "\n") }
         return parsed
     }
@@ -1090,40 +1199,68 @@ class KernelRepository(
         """.trimIndent().replace('§', '$')
     }
 
-    suspend fun setCpuGovernor(policy: String, governor: String): String {
+    suspend fun setCpuGovernor(policy: String, governor: String): CoreText {
         val res = shell.writeFile("/sys/devices/system/cpu/cpufreq/$policy/scaling_governor", governor)
-        require(res.isSuccess) { "Falha ao definir governador $policy: ${res.stderr}" }
-        return "Governador $policy: $governor"
+        coreRequire(
+            res.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.REPO_CPU_GOV_SET_FAILED, policy, res.stderrText) },
+            debugMessage = { "Falha ao definir governador $policy: ${res.stderr}" }
+        )
+        return CoreText.Res(CoreTextKey.REPO_CPU_GOV_SET, policy, governor)
     }
 
-    suspend fun setCpuFreq(policy: String, minKhz: Int, maxKhz: Int): String {
-        require(minKhz <= maxKhz) { "min_freq não pode superar max_freq." }
+    suspend fun setCpuFreq(policy: String, minKhz: Int, maxKhz: Int): CoreText {
+        coreRequire(minKhz <= maxKhz, { CoreText.Res(CoreTextKey.REPO_FREQ_MIN_GT_MAX) }) { "min_freq não pode superar max_freq." }
         val base = "/sys/devices/system/cpu/cpufreq/$policy"
         // max -> min -> max works whether raising or lowering the range.
         shell.writeFile("$base/scaling_max_freq", maxKhz.toString())
         val rMin = shell.writeFile("$base/scaling_min_freq", minKhz.toString())
         val rMax = shell.writeFile("$base/scaling_max_freq", maxKhz.toString())
-        require(rMin.isSuccess && rMax.isSuccess) { "Falha ao ajustar clock $policy: ${rMin.stderr} ${rMax.stderr}" }
+        coreRequire(
+            rMin.isSuccess && rMax.isSuccess,
+            uiText = {
+                val err = listOfNotNull(
+                    rMin.takeIf { !it.isSuccess }?.stderrText,
+                    rMax.takeIf { !it.isSuccess }?.stderrText
+                )
+                CoreText.Res(CoreTextKey.REPO_CPU_FREQ_SET_FAILED, policy, CoreText.Joined(err))
+            },
+            debugMessage = { "Falha ao ajustar clock $policy: ${rMin.stderr} ${rMax.stderr}" }
+        )
         updateClockRequests { it[policy] = ClockRequests.Request(minKhz, maxKhz) }
-        return "Clock $policy: ${minKhz / 1000}..${maxKhz / 1000} MHz"
+        return CoreText.Res(CoreTextKey.REPO_CPU_FREQ_SET, policy, minKhz / 1000, maxKhz / 1000)
     }
 
-    suspend fun setGpuFreq(minKhz: Int, maxKhz: Int): String {
-        require(maxKhz == 0 || minKhz <= maxKhz) { "min_freq não pode superar max_freq." }
+    suspend fun setGpuFreq(minKhz: Int, maxKhz: Int): CoreText {
+        coreRequire(maxKhz == 0 || minKhz <= maxKhz, { CoreText.Res(CoreTextKey.REPO_FREQ_MIN_GT_MAX) }) { "min_freq não pode superar max_freq." }
         val df = HardwareSpec.GPU_DEVFREQ_DIR
         shell.writeFile("$df/min_freq", "0")
         val rMax = shell.writeFile("$df/max_freq", maxKhz.toString())
         val rMin = shell.writeFile("$df/min_freq", minKhz.toString())
-        require(rMin.isSuccess && rMax.isSuccess) { "Falha ao ajustar devfreq da GPU: ${rMin.stderr} ${rMax.stderr}" }
+        coreRequire(
+            rMin.isSuccess && rMax.isSuccess,
+            uiText = {
+                val err = listOfNotNull(
+                    rMin.takeIf { !it.isSuccess }?.stderrText,
+                    rMax.takeIf { !it.isSuccess }?.stderrText
+                )
+                CoreText.Res(CoreTextKey.REPO_GPU_FREQ_SET_FAILED, CoreText.Joined(err))
+            },
+            debugMessage = { "Falha ao ajustar devfreq da GPU: ${rMin.stderr} ${rMax.stderr}" }
+        )
         // 0/0 releases devfreq: store full hardware range so ceiling notices keep working.
         val p = ChipProfiles.current
         val req = if (maxKhz == 0) ClockRequests.Request(p.gpuMinKhz, p.gpuMaxKhz) else ClockRequests.Request(minKhz, maxKhz)
         updateClockRequests { it["G3D"] = req }
-        return if (minKhz == 0 && maxKhz == 0) "GPU devfreq liberado (faixa de fábrica)." else "GPU: ${minKhz / 1000}..${maxKhz / 1000} MHz"
+        return if (minKhz == 0 && maxKhz == 0) {
+            CoreText.Res(CoreTextKey.REPO_GPU_FREQ_RELEASED)
+        } else {
+            CoreText.Res(CoreTextKey.REPO_GPU_FREQ_SET, minKhz / 1000, maxKhz / 1000)
+        }
     }
 
 
-    suspend fun applyManualCurves(deltasByDomain: Map<String, List<Int>>): String {
+    suspend fun applyManualCurves(deltasByDomain: Map<String, List<Int>>): CoreText {
         // te_curve domain -> module parameter (e.g. CPUCL2 is cl3 on 2400, cl2 on 2600).
         val paramMap = ChipProfiles.current.curveParams
         val activeParams = mutableListOf<String>()
@@ -1134,20 +1271,26 @@ class KernelRepository(
                 val key = paramMap[domain] ?: continue
                 // Defense in depth: UI already clamps, enforce cap here too.
                 val cap = if (domain == "G3D") HardwareSpec.MAX_GPU_DROP_STEPS else HardwareSpec.CPU_UV_UNLOCKED_CAP
-                require(steps.all { it in -cap..0 }) {
-                    "$domain: passos fora de -$cap..0."
-                }
+                coreRequire(
+                    steps.all { it in -cap..0 },
+                    uiText = { CoreText.Res(CoreTextKey.REPO_MANUAL_STEPS_OUT_OF_RANGE, domain, cap) },
+                    debugMessage = { "$domain: passos fora de -$cap..0." }
+                )
                 activeParams += "$key=${FvmapMath.formatStepsParam(steps)}"
                 touchedDomains += domain
             }
         }
-        require(activeParams.isNotEmpty()) { "Nenhum ponto alterado (todos em 0 passos)." }
+        coreRequire(
+            activeParams.isNotEmpty(),
+            uiText = { CoreText.Res(CoreTextKey.REPO_MANUAL_NONE_CHANGED) },
+            debugMessage = { "Nenhum ponto alterado (todos em 0 passos)." }
+        )
 
         unloadConflictingGpu()
         val guardLoaded = if ("G3D" in touchedDomains) {
             val guardKo = resolveModulePath("te_gguard")
             val rg = insmodDiagnosed("te_gguard", guardKo)
-            require(rg.isSuccess) { insmodError("te_gguard", rg) }
+            coreRequire(rg.isSuccess, { insmodErrorUi("te_gguard", rg) }) { insmodError("te_gguard", rg) }
             true
         } else false
 
@@ -1155,7 +1298,7 @@ class KernelRepository(
         val rc = insmodDiagnosed("te_curve", curveKo, activeParams.joinToString(" "))
         if (!rc.isSuccess) {
             if (guardLoaded) shell.exec("rmmod te_gguard 2>/dev/null || true")
-            error(insmodError("te_curve", rc))
+            coreError(insmodErrorUi("te_curve", rc), insmodError("te_curve", rc))
         }
 
         if ("G3D" in touchedDomains) cycleGpuDevfreq()
@@ -1164,39 +1307,50 @@ class KernelRepository(
             val cool = readCooling()
             cycled.forEach { cycleCpuCluster(it, cool) }
         }
-        return "Curva manual aplicada em ${touchedDomains.joinToString(", ")}."
+        return CoreText.Res(CoreTextKey.REPO_MANUAL_APPLIED, touchedDomains.joinToString(", "))
     }
 
-    suspend fun revertManualCurves(): String {
+    suspend fun revertManualCurves(): CoreText {
         unloadConflictingGpu()
         cycleGpuDevfreq()
         val cool = readCooling()
         HardwareSpec.CPU_CLUSTERS.forEach { cycleCpuCluster(it, cool) }
-        return "Curvas manuais revertidas para fábrica."
+        return CoreText.Res(CoreTextKey.REPO_MANUAL_REVERTED)
     }
 
-    suspend fun setBatterySlateMode(enabled: Boolean): String {
+    suspend fun setBatterySlateMode(enabled: Boolean): CoreText {
         val value = if (enabled) "1" else "0"
         val res = shell.writeFile("${HardwareSpec.BAT_DIR}/batt_slate_mode", value)
-        require(res.isSuccess) { "Falha ao ajustar batt_slate_mode: ${res.stderr}" }
-        return if (enabled) "Pausa de carga (batt_slate_mode) LIGADA (não persiste no boot)." else "Pausa de carga DESLIGADA."
+        coreRequire(
+            res.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.REPO_SLATE_SET_FAILED, res.stderrText) },
+            debugMessage = { "Falha ao ajustar batt_slate_mode: ${res.stderr}" }
+        )
+        return CoreText.Res(if (enabled) CoreTextKey.REPO_SLATE_ON else CoreTextKey.REPO_SLATE_OFF)
     }
 
     /**
      * Toggles SIOP and restarts SDHMS (which only reads ssrm.disable at startup) so changes apply
      * immediately (see [SiopSync]).
      */
-    suspend fun setSiopEnabled(enabled: Boolean): String = restartSdhms(disable = !enabled)
+    suspend fun setSiopEnabled(enabled: Boolean): CoreText = restartSdhms(disable = !enabled)
 
     /** Restart waits for SDHMS respawn (up to 8 s) and siop_level reset (up to 4 s): needs longer timeout. */
     private val siopShell = RootShell(timeoutSeconds = 30L)
 
     /** Restarts SDHMS to re-read ssrm.disable; [disable] == null restarts without modifying the file. */
-    suspend fun restartSdhms(disable: Boolean? = null): String {
+    suspend fun restartSdhms(disable: Boolean? = null): CoreText {
         val res = siopShell.exec(SiopSync.restartScript(disable))
         val r = SiopSync.parseRestart(res.stdout)
-        require(r.fileOk) { "Falha ao alterar SIOP: ${res.stderr.ifBlank { "sem resposta do shell" }}" }
-        return SiopSync.message(disable, r)
+        coreRequire(
+            r.fileOk,
+            uiText = {
+                val err = if (res.stderr.isBlank() && res.stderrUi == null) CoreText.Res(CoreTextKey.REPO_SHELL_NO_REPLY) else res.stderrText
+                CoreText.Res(CoreTextKey.REPO_SIOP_FAILED, err)
+            },
+            debugMessage = { "Falha ao alterar SIOP: ${res.stderr.ifBlank { "sem resposta do shell" }}" }
+        )
+        return SiopSync.uiMessage(disable, r)
     }
 
     /** True when ssrm.disable exists but the running SDHMS process started before it was created. */
@@ -1223,7 +1377,7 @@ class KernelRepository(
             rmmod $modName 2>/dev/null || true
         """.trimIndent()
         val res = shell.exec(cmd)
-        require(res.isSuccess) { KmiMath.explainInsmodFailure(modName, res.stderr) }
+        coreRequire(res.isSuccess, { KmiMath.explainInsmodFailureUi(modName, res.stderr) }) { KmiMath.explainInsmodFailure(modName, res.stderr) }
         return res.stdout.lines().filter { it.isNotBlank() }
     }
 
@@ -1233,8 +1387,16 @@ class KernelRepository(
     /** Detailed battery info (Diagnostics > Energy): driver attributes + CISD history in one su call. */
     suspend fun readBatteryDetails(): BatteryDetails {
         val out = shell.exec(TickScripts.battery())
-        require(out.isSuccess) { "Bateria ilegível: ${out.stderr}" }
-        return requireNotNull(parseBatteryDetails(out.stdout)) { "Bateria ilegível: ${HardwareSpec.BAT_DIR} não encontrado." }
+        coreRequire(
+            out.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.REPO_BATTERY_UNREADABLE, out.stderrText) },
+            debugMessage = { "Bateria ilegível: ${out.stderr}" }
+        )
+        return coreRequireNotNull(
+            parseBatteryDetails(out.stdout),
+            uiText = { CoreText.Res(CoreTextKey.REPO_BATTERY_MISSING_DIR, HardwareSpec.BAT_DIR) },
+            debugMessage = { "Bateria ilegível: ${HardwareSpec.BAT_DIR} não encontrado." }
+        )
     }
 
     /** Parses [TickScripts.battery] output; null if battery sysfs directory is absent. */
@@ -1294,9 +1456,9 @@ class KernelRepository(
         )
     }
 
-    suspend fun installKsuModule(): String {
+    suspend fun installKsuModule(): CoreText {
         // Boot module only accepts a curve measured on this device (never a generic curve).
-        val curvaRaw = shell.readFile(curvaPath) ?: error(NO_CURVE_MESSAGE)
+        val curvaRaw = shell.readFile(curvaPath) ?: coreError(CoreTextKey.REPO_CURVA_MISSING, NO_CURVE_MESSAGE)
         requireUsableCurva(curvaRaw, readLiveFvmap().points.filter { it.domain == "G3D" })
         val koCurve = resolveModulePath("te_curve")
         val koGuard = resolveModulePath("te_gguard")
@@ -1359,7 +1521,11 @@ class KernelRepository(
                 "${safeCopy(koGuard, "$mod/te_gguard.ko")} && " +
                 safeCopy("$dataDir/curva.txt", "$mod/curva.txt")
         )
-        require(setup.isSuccess) { "Falha ao copiar arquivos do módulo KSU: ${setup.stderr}" }
+        coreRequire(
+            setup.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.REPO_KSU_COPY_FAILED, setup.stderrText) },
+            debugMessage = { "Falha ao copiar arquivos do módulo KSU: ${setup.stderr}" }
+        )
 
         val files = listOf(
             "module.prop" to moduleProp,
@@ -1372,16 +1538,24 @@ class KernelRepository(
         )
         for ((name, content) in files) {
             val res = shell.writeFile("$mod/$name", content)
-            require(res.isSuccess) { "Falha ao gravar $name do módulo KSU: ${res.stderr}" }
+            coreRequire(
+                res.isSuccess,
+                uiText = { CoreText.Res(CoreTextKey.REPO_KSU_WRITE_FAILED, name, res.stderrText) },
+                debugMessage = { "Falha ao gravar $name do módulo KSU: ${res.stderr}" }
+            )
         }
         shell.exec("chmod 755 $mod/*.sh")
-        return "Módulo KernelSU Next (Curva UV + te_gguard) instalado em $mod com guarda anti-bootloop de 10 min."
+        return CoreText.Res(CoreTextKey.REPO_KSU_INSTALLED, mod)
     }
 
-    suspend fun resetKsuFailures(): String {
+    suspend fun resetKsuFailures(): CoreText {
         val res = shell.writeFile("${HardwareSpec.KSU_MOD_DIR}/falhas", "0")
-        require(res.isSuccess) { "Falha ao zerar contador: ${res.stderr}" }
-        return "Contador falhas zerado."
+        coreRequire(
+            res.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.REPO_KSU_FAILS_RESET_FAILED, res.stderrText) },
+            debugMessage = { "Falha ao zerar contador: ${res.stderr}" }
+        )
+        return CoreText.Res(CoreTextKey.REPO_KSU_FAILS_RESET)
     }
 }
 
