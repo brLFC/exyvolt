@@ -3,7 +3,6 @@ package com.exyvolt.app.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -313,9 +312,13 @@ private fun CheckLine(n: Int, title: String, status: String, ok: Boolean) {
     }
 }
 
-/** Generated support log dialog: shows output path plus share and copy actions. */
+/** Generated support log dialog: shows output path plus .txt share and copy actions. */
 @Composable
-internal fun SupportLogDialog(result: SupportLogResult, onDismiss: () -> Unit) {
+internal fun SupportLogDialog(
+    result: SupportLogResult,
+    onShare: (SupportLogResult, String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
     val pal = LocalExyPalette.current
     val ctx = LocalContext.current
     val shareSubject = stringResource(R.string.support_share_subject)
@@ -341,14 +344,9 @@ internal fun SupportLogDialog(result: SupportLogResult, onDismiss: () -> Unit) {
         },
         confirmButton = {
             Row {
-                TextButton(onClick = {
-                    val send = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, shareSubject)
-                        putExtra(Intent.EXTRA_TEXT, result.text.take(400_000))
-                    }
-                    runCatching { ctx.startActivity(Intent.createChooser(send, shareChooser)) }
-                }) { Text(stringResource(R.string.action_share), color = pal.accent2, fontWeight = FontWeight.Bold) }
+                TextButton(onClick = { onShare(result, shareSubject, shareChooser) }) {
+                    Text(stringResource(R.string.action_share), color = pal.accent2, fontWeight = FontWeight.Bold)
+                }
                 TextButton(onClick = {
                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText(shareSubject, result.text))

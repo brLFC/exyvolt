@@ -1,6 +1,7 @@
 package com.exyvolt.app.core
 
 import androidx.compose.runtime.Immutable
+import kotlin.math.abs
 import kotlin.math.ceil
 
 /**
@@ -15,6 +16,18 @@ data class PowerCoeffs(
     /** Domain CPU cores (sibling-cpus); empty for GPU. */
     val cpus: List<Int>
 )
+
+/** How battery energy was measured across the telemetry window `[prev, cur]`. */
+enum class PowerSource {
+    /** Hardware-integrated MAX77775 fuel-gauge coulomb counter (`QH:QL` + `VCELL`) over the exact window. */
+    COULOMB,
+
+    /** Trapezoidal average of endpoint battery ADC readings (`(P(t0) + P(t1)) / 2`) over the window. */
+    TRAPEZOIDAL,
+
+    /** Device is charging or full (no discharge draw available): model estimate only. */
+    ESTIMATE_CHARGING
+}
 
 /** Cumulative counters from one telemetry sample (power comes from the delta between two samples). */
 @Immutable
@@ -34,7 +47,17 @@ data class PowerCounters(
      * Instantaneous active GPU utilization (0..100%) excluding IFPO, sampled only on chips using
      * [GpuTimeSource.DEVFREQ_TIME_IN_STATE] (Exynos 2400 / 1480). Null on chips with `gpu_clock_stats`.
      */
-    val gpuBusyPct: Int? = null
+    val gpuBusyPct: Int? = null,
+    /** MAX77775 32-bit `QH:QL` coulomb counter read inside the same tick; null on chips without `fg_data`. */
+    val fgCounter: Long? = null,
+    /** MAX77775 `0x09` VCELL voltage (uV) read alongside [fgCounter]. */
+    val fgVcellUv: Int? = null,
+    /** Raw `battery/current_avg` (driver native units, negative = discharging) for live `lsbMah` self-calibration. */
+    val batCurrentAvgRaw: Long? = null,
+    /** Instantaneous battery discharge power (mW) at this tick boundary; null when charging/unavailable. */
+    val batPowerNowMw: Double? = null,
+    /** Panel backlight fraction (0.0..1.0) from `/sys/class/backlight/panel`; null if unavailable. */
+    val backlightFraction: Double? = null
 )
 
 @Immutable
@@ -43,14 +66,16 @@ data class BlockPower(
     val label: String,
     val mhz: Int,
     val mv: Double,
-    /** Active fraction over the interval (0..1): CPU = core average; GPU = powered-on fraction. */
+    /** Active fraction over the interval (0..1): CPU = per-core average; GPU = powered-on fraction. */
     val active: Double,
     /** Kernel dynamic model (coef * F * V^2 over active time), in kernel units. */
     val dynMw: Double,
     /** Dynamic factor calibrated against battery; null = uncalibrated kernel estimate. */
     val dynFactor: Double? = null,
-    /** Battery-reconciled power instead of model (CPU or GPU under load, see SocAttribution); null = model. */
-    val measuredMw: Double? = null
+    /** Battery-reconciled power (mW, battery side) from [SocAttribution]; null = raw/calibrated model. */
+    val measuredMw: Double? = null,
+    /** Number of cores in this cluster (`1` for GPU), used to compute total active cores. */
+    val coreCount: Int = 1
 ) {
     /**
      * Battery-reconciled power when present; otherwise dynamic power times the calibration factor.
@@ -61,48 +86,70 @@ data class BlockPower(
 
     fun calibrated(k: Double): BlockPower = copy(dynFactor = k)
 
-    /** Estimated rail current: mW / mV = A. */
-    val currentA: Double get() = if (mv > 0.0) totalMw / mv else 0.0
+    /**
+     * Estimated PMIC rail current (A): discounts typical buck-converter efficiency (~85%) before
+     * dividing battery-side power by rail voltage (`mW * 0.85 / mV = A`).
+     */
+    val currentA: Double get() = if (mv > 0.0) (totalMw * PowerMath.PMIC_EFFICIENCY) / mv else 0.0
+
+    /** Rounded active utilization percentage (0..100%) for UI display. */
+    val activePct: Int get() = (active.coerceIn(0.0, 1.0) * 100.0 + 0.5).toInt()
 }
 
 @Immutable
 data class PowerBreakdown(
     val blocks: List<BlockPower>,
-    /** Battery discharge power (mW); null while charging or unavailable. */
+    /** Window-aligned battery discharge power (mW); null while charging or unavailable. */
     val batteryMw: Double?,
     val intervalMs: Long,
     /** Whether any block used a voltage modified by te_curve (UV active). */
     val fromCurve: Boolean,
     /** Domains with a dynamic factor calibrated against the battery on this device. */
     val calibrated: Set<String> = emptySet(),
-    /** Idle base power used for battery reconciliation (SoC nearly idle); null = pure model. */
+    /** Reconciled non-SoC device rest power (display, modem, memory, standby); null = un-reconciled. */
     val baseMw: Double? = null,
-    /** Shared CPU model scale factor for this reconciled reading; null = CPU on model. */
-    val cpuScale: Double? = null
+    /** Effective CPU scale factor applied by reconciliation (if significantly adjusted); null = model. */
+    val cpuScale: Double? = null,
+    /** How [batteryMw] was acquired over `[prev, cur]`. */
+    val source: PowerSource = if (batteryMw != null) PowerSource.TRAPEZOIDAL else PowerSource.ESTIMATE_CHARGING,
+    /** Live panel backlight fraction (0..1) during this interval, if readable. */
+    val backlightFraction: Double? = null
 ) {
     val socMw: Double get() = blocks.sumOf { it.totalMw }
 
     /** Battery power beyond CPU and GPU (display, modem, memory...). */
-    val restMw: Double? get() = batteryMw?.let { (it - socMw).coerceAtLeast(0.0) }
+    val restMw: Double? get() = baseMw ?: batteryMw?.let { (it - socMw).coerceAtLeast(0.0) }
 
-    /** CPU + GPU exceeds total battery power: model overpredicted this reading. */
-    val overBattery: Boolean get() = batteryMw?.let { socMw > it } == true
+    /** CPU + GPU exceeds total battery power (only possible before [SocAttribution.reconcile]). */
+    val overBattery: Boolean get() = batteryMw?.let { socMw > it + 1.0 } == true
 
-    /** Whether GPU power in this reading was reconciled against the battery. */
-    val gpuMeasured: Boolean get() = blocks.any { it.domain == "G3D" && it.measuredMw != null }
+    /** Whether GPU power in this reading was actively reconciled against the battery. */
+    val gpuMeasured: Boolean
+        get() = batteryMatched && blocks.any {
+            it.domain == "G3D" && it.active >= SocAttribution.GPU_ACTIVE_TAG_MIN && it.measuredMw != null
+        }
 
-    /** Whether CPU or GPU in this reading was reconciled against the battery (rest shows base). */
-    val batteryMatched: Boolean get() = baseMw != null
+    /** Whether blocks were conservation-reconciled against live battery draw. */
+    val batteryMatched: Boolean get() = baseMw != null && batteryMw != null
 }
 
 /**
- * Port of the dynamic part of Samsung's Exynos Profiler power model (drivers/soc/samsung/exynos/profiler):
- * coef * F * V^2 (CFVV pwr_cost) over active time, using the kernel's exact bit shifts. Static
- * leakage (coef * ASV-group ratio * V^2 * T^2/70^2) is omitted because it is near zero against the
- * battery (see PowerCalibration). Uncalibrated output is in kernel units (good for comparing clocks);
- * real battery cost comes from per-block calibration factors.
+ * Exynos Profiler dynamic power math + hardware window-aligned battery energy integration.
+ *
+ * Computes per-cluster CPU dynamic cost (`coef * F * V^2` over active time, matching Samsung's
+ * kernel bit shifts) and true powered-on GPU residency (`gpu_clock_stats` on 2600/1580, or
+ * IFPO-compensated `time_in_state * gpu_busy` on 2400/1480). Static leakage is intentionally
+ * omitted (near zero against the battery).
  */
 object PowerMath {
+    /** Typical PMIC buck conversion efficiency used to convert battery-side mW to rail-side Amps. */
+    const val PMIC_EFFICIENCY = 0.85
+
+    /** Plausible live phone battery draw bounds (mW) for sanity-checking single-tick coulomb deltas. */
+    private const val MIN_VALID_BAT_MW = 50.0
+    private const val MAX_VALID_BAT_MW = 35_000.0
+    private const val MAX_COUNTS_PER_SEC_SANITY = 30_000.0
+
     val SHORT_LABELS: Map<String, String> get() = ChipProfiles.current.shortLabels
 
     /** Display order: highest-power blocks first. */
@@ -136,6 +183,82 @@ object PowerMath {
         val cur = curve?.filter { it.domain == domain }?.map { it.rateKhz to it.curUv }
         if (!cur.isNullOrEmpty()) return interpCeil(cur, khz)
         return boot[domain]?.let { interpCeil(it, khz) }
+    }
+
+    /**
+     * Silently infers the MAX77775 `QH:QL` coulomb scale (`mAh` per count) from a live telemetry
+     * tick delta against the fuel gauge's own hardware-averaged `current_avg` (or endpoint ADC).
+     */
+    fun inferLiveLsbMah(
+        prev: PowerCounters,
+        cur: PowerCounters,
+        fgResistor: Int?,
+        rawInMa: Boolean = ChipProfiles.current.batteryCurrentMa
+    ): Double? {
+        val dtS = (cur.wallUs - prev.wallUs) / 1_000_000.0
+        if (dtS < 0.65 || dtS > 10.0) return null
+        val c0 = prev.fgCounter ?: return null
+        val c1 = cur.fgCounter ?: return null
+        // Counter counts DOWN while discharging.
+        val dq = -DnaMath.counterDelta(c0, c1)
+        if (dq <= 40L || dq / dtS > MAX_COUNTS_PER_SEC_SANITY) return null
+        val refMa = cur.batCurrentAvgRaw?.let { raw ->
+            if (raw < 0L) abs(BatteryMath.currentMa(raw, rawInMa)) else null
+        } ?: run {
+            val p0 = prev.batPowerNowMw
+            val p1 = cur.batPowerNowMw
+            val vV = avgVcellV(prev, cur) ?: 3.8
+            if (p0 != null && p1 != null && vV > 2.5) ((p0 + p1) / 2.0) / vV else null
+        } ?: return null
+        return DnaMath.pickLsbMah(dq / dtS, refMa, fgResistor)
+    }
+
+    /**
+     * Computes window-aligned battery discharge power across `[prev, cur]`:
+     *  1. When discharging and MAX77775 `QH:QL` + `lsbMah` are available with a clean counter delta,
+     *     uses hardware coulomb integration (`PowerSource.COULOMB`) — exact time alignment with
+     *     `/proc/stat` and `gpu_clock_stats` and immune to 50 ms `current_now` spikes.
+     *  2. Otherwise, when discharging, averages the two window boundary ADC readings
+     *     (`(P(t0) + P(t1)) / 2`, `PowerSource.TRAPEZOIDAL`) — works on `s2mf301` chips and fast
+     *     sub-second bootstrap ticks.
+     *  3. While charging (`cur.batPowerNowMw == null`), returns `null to ESTIMATE_CHARGING`.
+     */
+    fun windowBatteryPower(
+        prev: PowerCounters,
+        cur: PowerCounters,
+        lsbMah: Double?
+    ): Pair<Double?, PowerSource> {
+        val pCur = cur.batPowerNowMw ?: return null to PowerSource.ESTIMATE_CHARGING
+        val pPrev = prev.batPowerNowMw
+        val trapMw = if (pPrev != null) (pPrev + pCur) / 2.0 else pCur
+        val dtS = (cur.wallUs - prev.wallUs) / 1_000_000.0
+
+        if (lsbMah != null && dtS >= 0.40 && prev.fgCounter != null && cur.fgCounter != null) {
+            val dq = -DnaMath.counterDelta(prev.fgCounter, cur.fgCounter)
+            val rate = dq / dtS
+            if (dq > 0L && rate < MAX_COUNTS_PER_SEC_SANITY) {
+                val vV = avgVcellV(prev, cur)
+                if (vV != null && vV in 2.5..5.0) {
+                    val coulombMw = rate * lsbMah * 3600.0 * vV
+                    // Reject single-tick torn/stale spikes that disagree wildly (>4x) with endpoint ADC.
+                    val plausible = coulombMw in MIN_VALID_BAT_MW..MAX_VALID_BAT_MW &&
+                        (trapMw < 150.0 || coulombMw in (trapMw * 0.25)..(trapMw * 4.0))
+                    if (plausible) return coulombMw to PowerSource.COULOMB
+                }
+            }
+        }
+        return trapMw to PowerSource.TRAPEZOIDAL
+    }
+
+    private fun avgVcellV(prev: PowerCounters, cur: PowerCounters): Double? {
+        val a = prev.fgVcellUv
+        val b = cur.fgVcellUv
+        return when {
+            a != null && b != null -> (a + b) / 2_000_000.0
+            b != null -> b / 1_000_000.0
+            a != null -> a / 1_000_000.0
+            else -> null
+        }
     }
 
     private class Weighted(val dyn: Double, val khz: Double, val uv: Double)
@@ -194,7 +317,8 @@ object PowerMath {
             mhz = (costs.khz / 1000).toInt(),
             mv = costs.uv / 1000.0,
             active = activeSum / c.cpus.size,
-            dynMw = activeSum * costs.dyn
+            dynMw = activeSum * costs.dyn,
+            coreCount = c.cpus.size
         )
     }
 
@@ -223,7 +347,8 @@ object PowerMath {
             mhz = (costs.khz / 1000).toInt(),
             mv = costs.uv / 1000.0,
             active = active,
-            dynMw = active * costs.dyn
+            dynMw = active * costs.dyn,
+            coreCount = 1
         )
     }
 
@@ -233,7 +358,8 @@ object PowerMath {
         cur: PowerCounters,
         coeffs: List<PowerCoeffs>,
         boot: Map<String, List<Pair<Int, Int>>>,
-        batteryMw: Double?
+        batteryMw: Double?,
+        source: PowerSource = if (batteryMw != null) PowerSource.TRAPEZOIDAL else PowerSource.ESTIMATE_CHARGING
     ): PowerBreakdown? {
         val dtUs = cur.wallUs - prev.wallUs
         if (dtUs < 200_000L || dtUs > 60_000_000L) return null
@@ -245,7 +371,9 @@ object PowerMath {
             blocks = blocks,
             batteryMw = batteryMw,
             intervalMs = dtUs / 1000L,
-            fromCurve = cur.curve?.any { it.curUv != it.origUv } == true
+            fromCurve = cur.curve?.any { it.curUv != it.origUv } == true,
+            source = source,
+            backlightFraction = cur.backlightFraction ?: prev.backlightFraction
         )
     }
 
@@ -290,16 +418,24 @@ object PowerMath {
     }
 
     /**
-     * Parses telemetry/calibration counter lines: WALL=, PS, TS, GS (or GM), TC, and optional
-     * "CF <policy> <kHz>" / "GF <kHz>" live clocks. [curKhz] supplies fallback current clocks.
+     * Parses telemetry/calibration counter lines: WALL=, PS, TS, GS (or GM), GU, FG, BA, BL, TC,
+     * and optional "CF <policy> <kHz>" / "GF <kHz>" live clocks.
      */
-    fun parseCounters(raw: String, curKhz: Map<String, Int> = emptyMap()): PowerCounters? {
+    fun parseCounters(
+        raw: String,
+        curKhz: Map<String, Int> = emptyMap(),
+        batPowerNowMw: Double? = null
+    ): PowerCounters? {
         val policyDomain = HardwareSpec.CPU_CLUSTERS.associate { it.policy to it.domainName }
         var wall: Long? = null
         val ps = mutableListOf<String>()
         val tis = mutableMapOf<String, MutableMap<Int, Long>>()
         val gpu = mutableMapOf<Int, Long>()
         var gpuBusyPct: Int? = null
+        var fgCounter: Long? = null
+        var fgVcellUv: Int? = null
+        var batAvgRaw: Long? = null
+        var backlightFrac: Double? = null
         val cur = curKhz.toMutableMap()
         val curve = StringBuilder()
         raw.lineSequence().forEach { line ->
@@ -330,6 +466,22 @@ object PowerMath {
                 }
                 // Active GPU utilization % excluding IFPO (Exynos 2400 / 1480 gpu_busy / current_utilization).
                 "GU" -> p.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..100 }?.let { gpuBusyPct = it }
+                // Hardware MAX77775 fuel-gauge registers ("FG 0x09:0x... 0x4d:0x... 0x4e:0x...").
+                "FG" -> {
+                    val fg = DnaMath.parseFgTokens(p.drop(1))
+                    if (fg.counter != null) fgCounter = fg.counter
+                    if (fg.vcellUv != null) fgVcellUv = fg.vcellUv
+                }
+                // Hardware-averaged battery current for live coulomb scale self-calibration.
+                "BA" -> p.getOrNull(1)?.toLongOrNull()?.let { batAvgRaw = it }
+                // Panel backlight ("BL <cur> <max>").
+                "BL" -> if (p.size >= 3) {
+                    val curBl = p[1].toDoubleOrNull()
+                    val maxBl = p[2].toDoubleOrNull()
+                    if (curBl != null && maxBl != null && maxBl > 0.0) {
+                        backlightFrac = (curBl / maxBl).coerceIn(0.0, 1.0)
+                    }
+                }
                 "CF" -> if (p.size >= 3) {
                     val dom = policyDomain[p[1]]
                     val khz = p[2].toIntOrNull()
@@ -341,7 +493,20 @@ object PowerMath {
         }
         val w = wall ?: return null
         val curvePts = curve.takeIf { it.isNotEmpty() }?.let { FvmapMath.parseTeCurveTable(it.toString()).points }?.takeIf { it.isNotEmpty() }
-        return PowerCounters(w, parseProcStat(ps), tis, gpu, cur, curvePts, gpuBusyPct)
+        return PowerCounters(
+            wallUs = w,
+            cpuJiffies = parseProcStat(ps),
+            policyTime = tis,
+            gpuTimeUs = gpu,
+            curKhz = cur,
+            curve = curvePts,
+            gpuBusyPct = gpuBusyPct,
+            fgCounter = fgCounter,
+            fgVcellUv = fgVcellUv,
+            batCurrentAvgRaw = batAvgRaw,
+            batPowerNowMw = batPowerNowMw,
+            backlightFraction = backlightFrac
+        )
     }
 
     /** "0-2", "0 1 2", or "9" -> [0, 1, 2]. */

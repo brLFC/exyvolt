@@ -20,6 +20,7 @@ import com.exyvolt.app.core.CoreText
 import com.exyvolt.app.core.CurvaOrigin
 import com.exyvolt.app.core.CurvaPoint
 import com.exyvolt.app.core.CurvaSource
+import com.exyvolt.app.core.FuelGaugeProbe
 import com.exyvolt.app.core.FvPoint
 import com.exyvolt.app.core.FvmapMath
 import com.exyvolt.app.core.SocAttribution
@@ -38,6 +39,7 @@ import com.exyvolt.app.core.PowerCalibrationEngine
 import com.exyvolt.app.core.PowerMath
 import com.exyvolt.app.core.ProbePolicy
 import com.exyvolt.app.core.RailReading
+import com.exyvolt.app.core.ShareFileNames
 import com.exyvolt.app.core.SiliconDnaEngine
 import com.exyvolt.app.core.SiliconDnaState
 import com.exyvolt.app.core.SiliconReport
@@ -57,6 +59,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -105,7 +108,12 @@ data class PendingVoltageConfirm(
 
 /** Generated support log: [path] = copy in /sdcard/Download/ExyVolt (null if not saved). */
 @Immutable
-data class SupportLogResult(val text: String, val path: String?, val saveError: String?)
+data class SupportLogResult(
+    val text: String,
+    val path: String?,
+    val saveError: String?,
+    val fileName: String
+)
 
 @Immutable
 data class KernelUiState(
@@ -150,6 +158,8 @@ data class KernelUiState(
     val selectedClockDomain: String = "G3D",
     val sweep: AutoSweepProgress = AutoSweepProgress(),
     val dna: SiliconDnaState = SiliconDnaState(),
+    /** Selected GPU clock (kHz) for Silicon DNA; null = Auto (highest dynamic saving in safe band). */
+    val selectedDnaKhz: Int? = null,
     /** Power model calibration state against the battery and its saved factors. */
     val powerCalState: PowerCalState = PowerCalState(),
     val powerCal: PowerCal? = null,
@@ -217,6 +227,10 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     private val _ui = MutableStateFlow(KernelUiState())
     val ui: StateFlow<KernelUiState> = _ui.asStateFlow()
 
+    /** One-shot file sharing requests handled by the foreground Activity via Android's Sharesheet. */
+    private val _shareEvents = Channel<SharePayload>(Channel.BUFFERED)
+    internal val shareEvents = _shareEvents.receiveAsFlow()
+
     private fun str(@StringRes id: Int, vararg args: Any): String =
         if (args.isEmpty()) getApplication<Application>().getString(id)
         else getApplication<Application>().getString(id, *args)
@@ -249,14 +263,14 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     /** Last time pending SIOP state was checked (elapsedRealtime); null = check on next tick. */
     private var siopSyncAt: Long? = null
 
-    // Per-block power model: coefficients and boot voltage tables read once on demand.
+    // Per-block power model: coefficients, OPP tables, fuel-gauge probe, and live brightness-aware base.
     private var prevPower: PowerCounters? = null
     private var powerCoeffs: List<PowerCoeffs>? = null
     private var bootVolt: Map<String, List<Pair<Int, Int>>> = emptyMap()
+    private var fgInfo: FuelGaugeProbe.Info? = null
+    private var liveLsbMah: Double? = null
     private var powerSetupJob: Job? = null
-
-    /** Device baseline power with GPU nearly idle (screen, modem, idle RAM): active GPU draws above this. */
-    private var powerBaseMw: Double? = prefs.getFloat(PREF_POWER_BASE, -1f).takeIf { it >= 0f }?.toDouble()
+    private val powerBaseTracker = SocAttribution.BaseTracker()
 
     /** Passing test is scoped to this kernel and app version (the .ko binaries ship in the APK). */
     private fun verifyKey(kernel: String = _ui.value.currentKernel) = "$kernel|${BuildConfig.VERSION_CODE}"
@@ -326,8 +340,8 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         refreshJob?.cancel()
         refreshJob = null
         prevPower = null
+        powerBaseTracker.reset()
         stopRootWatch()
-        powerBaseMw?.let { prefs.edit().putFloat(PREF_POWER_BASE, it.toFloat()).apply() }
     }
 
     private fun startAutoRefresh() {
@@ -336,9 +350,11 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         refreshJob = viewModelScope.launch {
             while (isActive) {
                 val s = _ui.value
+                var nextDelayMs = IDLE_TICK_MS
                 if (!s.showOnboarding && !s.busy && !s.sweep.running && !s.dna.running && !s.powerCalState.running) {
                     val power = wantsPower(s)
                     if (power) ensurePowerModel()
+                    val hadPrevPower = prevPower != null
                     // One root call per tick: clocks and detailed battery ride along when their screens are visible.
                     val battery = s.tab == MainTab.DIAGNOSTICS && s.diagSubTab == DiagSubTab.POWER && !s.showSettings
                     val now = SystemClock.elapsedRealtime()
@@ -348,22 +364,30 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
                             withPower = power,
                             withClocks = s.tab == MainTab.SYSTEM && !s.showSettings,
                             withBattery = battery,
-                            batterySlow = slow
+                            batterySlow = slow,
+                            fgPath = if (power) fgInfo?.path else null
                         )
                     }.onSuccess { t ->
                         if (slow && t.battery != null) batterySlowAt = now
                         publishTelemetry(t.telemetry, t.clockDomains, t.battery?.takeIf { slow }, t.battery?.takeUnless { slow })
                     }
                     if (siopVisible(s) && siopSyncAt.let { it == null || now - it >= SIOP_SYNC_MS }) syncSiopPending()
+                    nextDelayMs = when {
+                        // Fast bootstrap beat: first reading appears in <0.6 s instead of waiting 2.5–5 s.
+                        power && (!hadPrevPower || powerCoeffs.isNullOrEmpty()) -> POWER_BOOTSTRAP_MS
+                        power -> POWER_TICK_MS
+                        else -> IDLE_TICK_MS
+                    }
                 }
-                delay(2500L)
+                delay(nextDelayMs)
             }
         }
     }
 
     fun refreshNow() {
         viewModelScope.launch {
-            runCatching { repo.readTelemetry(withPower = wantsPower()) }
+            val power = wantsPower()
+            runCatching { repo.readTelemetry(withPower = power, fgPath = if (power) fgInfo?.path else null) }
                 .onSuccess(::publishTelemetry)
                 .onFailure { exc -> if (exc !is CancellationException) _ui.update { it.copy(error = errMsg(exc, R.string.vm_err_telemetry)) } }
         }
@@ -377,10 +401,11 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
             (s.tab == MainTab.DASHBOARD && DashCard.POWER_BLOCKS in s.dashCards)
         )
 
-    /** Reads device-tree power coefficients and boot voltage tables once. */
+    /** Reads device-tree power coefficients, fuel-gauge probe, and boot OPP voltage tables once. */
     private fun ensurePowerModel() {
         if (!powerCoeffs.isNullOrEmpty() || powerSetupJob?.isActive == true || !_ui.value.rootGranted) return
         powerSetupJob = viewModelScope.launch {
+            fgInfo = runSuspendCatching { repo.probeFuelGauge() }.getOrNull()
             val coeffs = runSuspendCatching { repo.readPowerCoeffs() }.getOrDefault(emptyList())
             // debugfs is mounted and unmounted by the script: never run concurrently with another op.
             bootVolt = runSuspendCatching { hwMutex.withLock { repo.readBootVoltTables() } }.getOrDefault(emptyMap())
@@ -391,7 +416,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * Publishes a telemetry sample and, once two consecutive samples exist, per-block power; [clocks] and
      * battery (when read in the same tick) are folded into the same state update: [battery] is full, while
-     * [batteryFast] skips [BatteryMath.SLOW_KEYS] and preserves their previous values.
+     * [batteryFast] skips [BatteryMath.SLOW_KEYS] and CISD JSON dumps, preserving prior values.
      */
     private fun publishTelemetry(
         snap: TelemetrySnapshot,
@@ -403,21 +428,19 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         val prev = prevPower
         prevPower = cur
         val coeffs = powerCoeffs
-        // Battery only measures device draw while discharging; when charging it is receiving power.
-        val batteryMw = snap.batteryPowerW
-            ?.takeIf { snap.batteryStatus.equals("Discharging", ignoreCase = true) }
-            ?.times(1000.0)
+        if (cur != null && prev != null && liveLsbMah == null) {
+            PowerMath.inferLiveLsbMah(prev, cur, fgInfo?.fgResistor)?.let { liveLsbMah = it }
+        }
         val breakdown = if (cur != null && prev != null && !coeffs.isNullOrEmpty()) {
-            runCatching { PowerMath.breakdown(prev, cur, coeffs, bootVolt, batteryMw) }.getOrNull()
+            val (windowBatMw, powerSource) = PowerMath.windowBatteryPower(prev, cur, liveLsbMah)
+            runCatching { PowerMath.breakdown(prev, cur, coeffs, bootVolt, windowBatMw, powerSource) }.getOrNull()
         } else {
             null
         }
-        // Once calibrated, each CPU cluster reflects its battery cost. Under load, CPU and GPU reconcile
-        // against the battery (SocAttribution), minus the baseline learned while the SoC is nearly idle.
+        // Apply calibrated CPU factors, then run continuous conservation-of-energy MAP attribution.
         val calibrated = breakdown?.let { b -> _ui.value.powerCal?.let { PowerCalibration.apply(b, it.map) } ?: b }
         val shown = calibrated?.let { b ->
-            SocAttribution.baseSample(b)?.let { powerBaseMw = SocAttribution.nextBase(powerBaseMw, it) }
-            SocAttribution.measure(b, powerBaseMw, _ui.value.powerBreakdown)
+            SocAttribution.attribute(b, powerBaseTracker, ChipProfiles.current, _ui.value.powerBreakdown)
         }
         _ui.update {
             it.copy(
@@ -690,11 +713,10 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
                     "(sem root: só o resultado do app)"
                 }
                 val text = SupportLog.assemble(app, device, needed)
-                val socTag = (soc ?: "soc").lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
-                val name = "suporte-$socTag-${SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(now)}.txt"
+                val name = ShareFileNames.supportLogFileName(soc, ShareFileNames.timestamp(now))
                 val saved = if (s.rootGranted) runCatching { repo.exportSupportLog(text, name) } else Result.failure(IllegalStateException("sem root para salvar em Download"))
                 saved.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-                _ui.update { it.copy(supportLog = SupportLogResult(text, saved.getOrNull(), saved.exceptionOrNull()?.message)) }
+                _ui.update { it.copy(supportLog = SupportLogResult(text, saved.getOrNull(), saved.exceptionOrNull()?.message, name)) }
             } finally {
                 _ui.update { it.copy(supportLogBusy = false) }
             }
@@ -703,6 +725,48 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dismissSupportLog() {
         _ui.update { it.copy(supportLog = null) }
+    }
+
+    /** Current SoC identifier for filenames without blocking on shell I/O. */
+    private fun currentSocForFile(): String =
+        _ui.value.silicon?.socId ?: _ui.value.adaptReport?.soc ?: ChipProfiles.current.soc
+
+    /** Stages a `.txt` log under `cacheDir/share/` and opens Android's Sharesheet. */
+    fun shareTextLog(
+        kind: String,
+        content: String,
+        subject: String,
+        chooserTitle: String,
+        explicitFileName: String? = null
+    ) {
+        if (content.isBlank()) return
+        viewModelScope.launch {
+            runCatching {
+                val fileName = explicitFileName ?: ShareFileNames.logFileName(kind, currentSocForFile())
+                withContext(Dispatchers.IO) { ShareFiles.stageTextFile(getApplication(), fileName, content) }
+            }.onSuccess { staged ->
+                _shareEvents.trySend(SharePayload(staged, ShareFiles.MIME_TEXT, chooserTitle, subject))
+            }.onFailure { exc ->
+                if (exc is CancellationException) throw exc
+                _ui.update { it.copy(error = errMsg(exc, R.string.vm_share_err)) }
+            }
+        }
+    }
+
+    /** Shares the generated Support Log as a `.txt` file via Android's Sharesheet. */
+    fun shareSupportLog(result: SupportLogResult, subject: String, chooserTitle: String) {
+        shareTextLog(
+            kind = "support",
+            content = result.text,
+            subject = subject,
+            chooserTitle = chooserTitle,
+            explicitFileName = result.fileName
+        )
+    }
+
+    /** Reports a failure to launch Android's Sharesheet back to the UI banner. */
+    fun reportShareFailure() {
+        _ui.update { it.copy(error = str(R.string.vm_share_err)) }
     }
 
     // --- Customizable Dashboard ---
@@ -760,7 +824,10 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
             MainTab.SYSTEM -> loadClockDomains()
             MainTab.DIAGNOSTICS -> onDiagSubTabShown(_ui.value.diagSubTab)
             MainTab.SWEEP -> onSweepSubTabShown(_ui.value.sweepSubTab)
-            MainTab.DASHBOARD -> if (DashCard.POWER_BLOCKS in _ui.value.dashCards) ensurePowerModel()
+            MainTab.DASHBOARD -> if (DashCard.POWER_BLOCKS in _ui.value.dashCards) {
+                ensurePowerModel()
+                if (uiVisible && !_ui.value.showOnboarding && prevPower == null) startAutoRefresh()
+            }
         }
     }
 
@@ -803,6 +870,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
             DiagSubTab.POWER -> {
                 loadBattery()
                 ensurePowerModel()
+                if (uiVisible && !s.showOnboarding) startAutoRefresh()
             }
             // Silicon loads a kernel module (te_asv): never compete with an active hardware op.
             DiagSubTab.SILICON -> if (s.silicon == null && s.canMutateHardware) loadSiliconHealth()
@@ -1349,7 +1417,12 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- Silicon DNA: real UV curve savings measured via the battery coulomb counter ---
 
-    fun startSiliconDna() {
+    fun selectDnaClock(khz: Int?) {
+        if (_ui.value.dna.running) return
+        _ui.update { it.copy(selectedDnaKhz = khz) }
+    }
+
+    fun startSiliconDna(requestedKhz: Int? = _ui.value.selectedDnaKhz) {
         val src = _ui.value.curvaSource
         if (src?.calibrated != true) {
             _ui.update { it.copy(sweepSubTab = SweepSubTab.AUTO, message = str(R.string.vm_dna_need_sweep)) }
@@ -1363,7 +1436,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
             val result = runCatching {
                 hwMutex.withLock {
                     try {
-                        dnaEngine.run { st -> _ui.update { it.copy(dna = st) } }
+                        dnaEngine.run(requestedKhz = requestedKhz) { st -> _ui.update { it.copy(dna = st) } }
                     } finally {
                         // Engine restores the GPU to its prior state; align Advanced drafts with it.
                         withContext(NonCancellable) { syncFvmapWithKernel() }
@@ -1403,26 +1476,76 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun exportSiliconDnaCard() {
+    /** Renders the Silicon DNA PNG card, saves a best-effort public copy, and opens Sharesheet. */
+    fun shareSiliconDnaCard() {
         val rep = _ui.value.dna.report ?: return
         if (_ui.value.busy) return
         viewModelScope.launch {
             _ui.update { it.copy(busy = true, error = null) }
-            val labels = getApplication<Application>().buildDnaCardLabels(rep)
-            runCatching { dnaEngine.exportCardPng(rep, labels) }
-                .onSuccess { path ->
-                    _ui.update {
-                        it.copy(
-                            busy = false,
-                            message = str(R.string.vm_dna_exported, path),
-                            dna = it.dna.copy(report = rep.copy(exportedPath = path))
-                        )
-                    }
+            val app = getApplication<Application>()
+            val labels = app.buildDnaCardLabels(rep)
+            val fileName = ShareFileNames.pngFileName("SiliconDNA", currentSocForFile())
+            runCatching {
+                val staged = withContext(Dispatchers.IO) {
+                    dnaEngine.renderCardPng(rep, ShareFiles.allocatePngFile(app, fileName), labels)
                 }
-                .onFailure { exc ->
-                    if (exc is CancellationException) throw exc
-                    _ui.update { it.copy(busy = false, error = errMsg(exc, R.string.vm_dna_export_err)) }
+                val publicPath = if (_ui.value.rootGranted) {
+                    runSuspendCatching { repo.copyFileToPublicDownloads(staged, fileName) }.getOrNull()
+                } else null
+                staged to publicPath
+            }.onSuccess { (staged, publicPath) ->
+                _ui.update {
+                    it.copy(
+                        busy = false,
+                        dna = it.dna.copy(report = rep.copy(exportedPath = publicPath ?: rep.exportedPath))
+                    )
                 }
+                _shareEvents.trySend(
+                    SharePayload(
+                        file = staged,
+                        mimeType = ShareFiles.MIME_PNG,
+                        chooserTitle = str(R.string.share_png_chooser),
+                        subject = str(R.string.dna_share_subject)
+                    )
+                )
+            }.onFailure { exc ->
+                if (exc is CancellationException) throw exc
+                _ui.update { it.copy(busy = false, error = errMsg(exc, R.string.vm_dna_export_err)) }
+            }
+        }
+    }
+
+    /** Renders the Silicon Quality PNG card, saves a best-effort public copy, and opens Sharesheet. */
+    fun shareSiliconQualityCard() {
+        val rep = _ui.value.silicon ?: return
+        if (_ui.value.busy) return
+        viewModelScope.launch {
+            _ui.update { it.copy(busy = true, error = null) }
+            val app = getApplication<Application>()
+            val spec = app.buildSiliconQualityCardSpec(rep)
+            val fileName = ShareFileNames.pngFileName("SiliconQuality", rep.socId ?: currentSocForFile())
+            runCatching {
+                val staged = withContext(Dispatchers.IO) {
+                    SiliconCardRenderer.renderPng(spec, ShareFiles.allocatePngFile(app, fileName))
+                }
+                if (_ui.value.rootGranted) {
+                    runSuspendCatching { repo.copyFileToPublicDownloads(staged, fileName) }
+                }
+                staged
+            }.onSuccess { staged ->
+                _ui.update { it.copy(busy = false) }
+                _shareEvents.trySend(
+                    SharePayload(
+                        file = staged,
+                        mimeType = ShareFiles.MIME_PNG,
+                        chooserTitle = str(R.string.share_png_chooser),
+                        subject = str(R.string.silicon_share_subject)
+                    )
+                )
+            }.onFailure { exc ->
+                if (exc is CancellationException) throw exc
+                _ui.update { it.copy(busy = false, error = errMsg(exc, R.string.vm_silicon_export_err)) }
+            }
         }
     }
 
@@ -1579,11 +1702,19 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         const val PREF_TEST_RUNNING = "kernel_test_running"
         const val PREF_TEST_MODULE = "kernel_test_module"
         const val PREF_POWER_CAL = "power_cal"
-        const val PREF_POWER_BASE = "power_base_mw"
         const val SIOP_SYNC_MS = 30_000L
 
-        /** Interval between full battery reads including slow attributes. */
-        const val BATTERY_SLOW_MS = 60_000L
+        /** Fast bootstrap delay on first power sample (<0.6 s to live numbers). */
+        const val POWER_BOOTSTRAP_MS = 450L
+
+        /** Real-time 1.0 s tick cadence while viewing Per-Block Power. */
+        const val POWER_TICK_MS = 1_000L
+
+        /** Lightweight background telemetry cadence on screens without Per-Block Power. */
+        const val IDLE_TICK_MS = 2_500L
+
+        /** Interval between full battery reads including slow attributes and CISD JSON dumps. */
+        const val BATTERY_SLOW_MS = 30_000L
     }
 
     override fun onCleared() {

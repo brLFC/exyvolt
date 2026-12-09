@@ -86,6 +86,12 @@ object PowerCalibration {
             val a = seg.filter { !it.loaded }
             val b = seg.filter { it.loaded }
             if (a.isEmpty() || b.isEmpty()) return@mapNotNull null
+            // Symmetric intra-block burst guard: drop blocks hit by an external multi-watt spike.
+            if (a.size == 2 && b.size == 2 &&
+                DnaMath.isBurstContaminated(a[0].batteryMw, b[0].batteryMw, b[1].batteryMw, a[1].batteryMw, maxAsymmetryPct = 0.20)
+            ) {
+                return@mapNotNull null
+            }
             fun delta(f: (CalSegment) -> Double) = b.map(f).average() - a.map(f).average()
             val dTarget = delta { it.dynMw[domain] ?: 0.0 }
             if (dTarget < MIN_DELTA_MODEL_MW) return@mapNotNull null

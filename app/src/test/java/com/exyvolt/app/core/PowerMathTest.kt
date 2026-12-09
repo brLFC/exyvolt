@@ -71,7 +71,7 @@ class PowerMathTest {
         // Uncalibrated, W is kernel dynamic only: model leakage is never included.
         assertEquals(p.dynMw, p.totalMw, 1e-12)
         assertEquals(0.5 * (6275 + 4976), pb.socMw, 1e-6)
-        assertEquals(p.totalMw / p.mv, p.currentA, 1e-12)
+        assertEquals(p.totalMw * PowerMath.PMIC_EFFICIENCY / p.mv, p.currentA, 1e-12)
         assertEquals(2000L, pb.intervalMs)
         assertFalse(pb.fromCurve)
         assertEquals(9_000.0 - pb.socMw, pb.restMw!!, 1e-9)
@@ -149,8 +149,9 @@ class PowerMathTest {
         val idlePb = PowerMath.breakdown(prev, curIdle, coeffs, boot, batteryMw = 1200.0)!!
         assertEquals(0.0, idlePb.blocks.single().active, 1e-9)
         assertEquals(0.0, idlePb.blocks.single().dynMw, 1e-9)
-        // Because idle GPU dynMw is now 0 instead of ~820 mW, SocAttribution can learn idle base cleanly.
-        assertEquals(1200.0, SocAttribution.baseSample(idlePb)!!, 1e-9)
+        // Because idle GPU dynMw is now 0 instead of ~820 mW, BaseTracker learns idle base cleanly.
+        val tracker = SocAttribution.BaseTracker()
+        assertEquals(1200.0, tracker.observe(idlePb, ChipProfiles.EXYNOS_2400)!!, 1e-6)
 
         // Under 80% active load (prev=60%, cur=100% -> midpoint 80%): active scales to 0.80.
         val prevLoad = prev.copy(gpuBusyPct = 60)
@@ -162,5 +163,50 @@ class PowerMathTest {
         val curSusp = PowerCounters(3_500_000L, emptyMap(), emptyMap(), mapOf(252_000 to 0L), mapOf("G3D" to 252_000), null, gpuBusyPct = 90)
         val suspPb = PowerMath.breakdown(prevLoad, curSusp, coeffs, boot, batteryMw = 1000.0)!!
         assertEquals(0.0, suspPb.blocks.single().active, 1e-9)
+    }
+
+    @Test
+    fun windowBatteryPowerUsesHardwareCoulombAndFallsBackToTrapezoidal() {
+        val lsb = 0.5 * 2 * 5 / 65536.0 // MAX77775 LSB mAh
+        val raw0 = """
+            WALL=100.000000
+            FG 0x09:0xc3ea 0x4d:0x05ac 0x4e:0xf8b8
+            BA -506000
+            BL 2550 12750
+        """.trimIndent()
+        // 1.0 s later: counter moved down by 1843 counts (~506 mA at 3.918 V ~= 1982 mW).
+        val c1 = (0x05AC_F8B8L - 1843L) and 0xFFFF_FFFFL
+        val qh1 = "%04x".format((c1 shr 16).toInt())
+        val ql1 = "%04x".format((c1 and 0xFFFF).toInt())
+        val raw1 = """
+            WALL=101.000000
+            FG 0x09:0xc3ea 0x4d:0x$qh1 0x4e:0x$ql1
+            BA -506000
+            BL 2550 12750
+        """.trimIndent()
+        val p0 = PowerMath.parseCounters(raw0, batPowerNowMw = 1900.0)!!
+        val p1 = PowerMath.parseCounters(raw1, batPowerNowMw = 2100.0)!!
+        assertEquals(0.2, p0.backlightFraction!!, 1e-6)
+        assertEquals(-506_000L, p1.batCurrentAvgRaw)
+
+        val inferred = PowerMath.inferLiveLsbMah(p0, p1, fgResistor = 5)
+        assertNotNull(inferred)
+        assertEquals(lsb, inferred!!, 1e-12)
+
+        // With lsb: exact hardware coulomb power over [100s, 101s].
+        val (mwCoulomb, srcCoulomb) = PowerMath.windowBatteryPower(p0, p1, inferred)
+        assertEquals(PowerSource.COULOMB, srcCoulomb)
+        assertEquals(1843.0 * lsb * 3600.0 * (0xC3EA * 78.125 / 1e6), mwCoulomb!!, 1e-3)
+
+        // Without lsb (e.g., s2mf301 chip): trapezoidal average (1900 + 2100) / 2 = 2000 mW.
+        val (mwTrap, srcTrap) = PowerMath.windowBatteryPower(p0, p1, lsbMah = null)
+        assertEquals(PowerSource.TRAPEZOIDAL, srcTrap)
+        assertEquals(2000.0, mwTrap!!, 1e-6)
+
+        // While charging (batPowerNowMw == null): ESTIMATE_CHARGING.
+        val pChg = PowerMath.parseCounters(raw1, batPowerNowMw = null)!!
+        val (mwChg, srcChg) = PowerMath.windowBatteryPower(p0, pChg, inferred)
+        assertNull(mwChg)
+        assertEquals(PowerSource.ESTIMATE_CHARGING, srcChg)
     }
 }

@@ -8,7 +8,7 @@
 # Android's mksh uses 32-bit integer math: time is tracked in microseconds from segment start
 # (fits up to ~35 min), never absolute nanoseconds.
 #
-# Output: "B <temp>", repeated "S <t0_us> <t1_us> [reg:val...] c:<raw> [v:<uV>] f:<kHz>", "E <temp>".
+# Output: "B <temp>", "CB <proc_stat_cpu>", repeated "S <t0_us> <t1_us> [reg:val...] c:<raw> [v:<uV>] f:<kHz>", "CE <proc_stat_cpu>", "E <temp>".
 FG='@FG@'
 B='@BAT@'
 G='@GPUFREQ@'
@@ -17,6 +17,9 @@ DUR=@DUR_US@
 t=
 [ -n "$T" ] && read -r t 2>/dev/null < "$T"
 echo "B $t"
+cb=
+read -r cb 2>/dev/null < /proc/stat
+[ -n "$cb" ] && echo "CB $cb"
 e=$EPOCHREALTIME
 s0=${e%.*}
 u0=$((10#${e#*.}))
@@ -43,6 +46,9 @@ while :; do
   echo "S $t0 $t1$v c:$c${u:+ v:$u} f:$f"
   [ -z "$FG" ] && sleep 0.1
 done
+ce=
+read -r ce 2>/dev/null < /proc/stat
+[ -n "$ce" ] && echo "CE $ce"
 t=
 [ -n "$T" ] && read -r t 2>/dev/null < "$T"
 echo "E $t"

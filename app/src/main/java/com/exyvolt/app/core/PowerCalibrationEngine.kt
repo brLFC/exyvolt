@@ -1,12 +1,16 @@
 package com.exyvolt.app.core
 
 import android.content.Context
+import android.os.Process
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Immutable
 data class PowerCalState(
@@ -42,6 +46,16 @@ class PowerCalibrationEngine(
         val minFile: String, val maxFile: String, val lockKhz: Int
     )
 
+    private class CpuLoadHandle(
+        private val running: AtomicBoolean,
+        private val threads: List<Thread>
+    ) {
+        fun stop() {
+            running.set(false)
+            threads.forEach { runCatching { it.join(400L) } }
+        }
+    }
+
     private class Raw(val cond: Condition, val block: Int, val loaded: Boolean, val before: String, val samples: List<DnaMath.Sample>, val after: String)
 
     suspend fun run(kernel: String, onState: (PowerCalState) -> Unit): PowerCal = withContext(Dispatchers.IO) {
@@ -69,7 +83,7 @@ class PowerCalibrationEngine(
         val order = DnaMath.abbaOrder(BLOCKS)
         val total = conditions.size * order.size
         val locked = mutableListOf<Limits>()
-        var pids = emptyList<Int>()
+        var loadHandle: CpuLoadHandle? = null
         try {
             conditions.forEachIndexed { ci, cond ->
                 val label = PowerMath.SHORT_LABELS[cond.domain] ?: cond.domain
@@ -93,13 +107,15 @@ class PowerCalibrationEngine(
                                 BLOCKS
                             )
                         )
-                        if (loaded) pids = startCpuLoad(cond.cpus)
+                        if (loaded) loadHandle = startCpuLoad(cond.cpus)
                         try {
                             delay(SETTLE_MS)
                             raws += segment(sampler, segUs, cond, blockNum, loaded)
                         } finally {
-                            withContext(NonCancellable) { stopCpuLoad(pids) }
-                            pids = emptyList()
+                            withContext(NonCancellable) {
+                                loadHandle?.stop()
+                                loadHandle = null
+                            }
                         }
                         if (i % 4 == 3) {
                             FuelGaugeProbe.batteryProblemUi(shell, forDna = false)?.let { ui ->
@@ -114,7 +130,8 @@ class PowerCalibrationEngine(
             }
         } finally {
             withContext(NonCancellable) {
-                stopCpuLoad(pids)
+                loadHandle?.stop()
+                loadHandle = null
                 locked.toList().forEach { l -> if (runCatching { unlock(l) }.getOrDefault(false)) locked -= l }
                 persist(locked)
             }
@@ -186,7 +203,8 @@ class PowerCalibrationEngine(
             val spec = HardwareSpec.CPU_CLUSTERS.firstOrNull { it.policy == p.getOrNull(1) } ?: return@forEach
             if (spec.domainName !in domains) return@forEach
             val max = p.getOrNull(2)?.toIntOrNull() ?: return@forEach
-            val khz = pick(p.drop(3).mapNotNull { it.toIntOrNull() }, CPU_TARGET_KHZ, max) ?: return@forEach
+            val targetKhz = (max * 0.72).toInt().coerceIn(CPU_MIN_TARGET_KHZ, CPU_MAX_TARGET_KHZ)
+            val khz = pick(p.drop(3).mapNotNull { it.toIntOrNull() }, targetKhz, max) ?: return@forEach
             val cpus = PowerMath.parseCpuList(spec.cpus) ?: return@forEach
             list += Condition(spec.domainName, spec.policy, khz, cpus)
         }
@@ -287,16 +305,60 @@ class PowerCalibrationEngine(
         ).isSuccess
     }
 
-    /** One shell loop per core pinned with taskset; each exits automatically after [LOAD_MAX_S]. */
-    private suspend fun startCpuLoad(cpus: List<Int>): List<Int> {
-        val loop = "e=\$((\${EPOCHREALTIME%.*} + $LOAD_MAX_S)); while [ \${EPOCHREALTIME%.*} -lt \$e ]; do :; done"
-        val script = cpus.joinToString("\n") { c -> "taskset ${Integer.toHexString(1 shl c)} sh -c '$loop' > /dev/null 2>&1 & echo \$!" }
-        return shell.exec(script).stdout.lines().mapNotNull { it.trim().toIntOrNull() }
+    /**
+     * Spawns one realistic mixed ARM64 worker thread (FP64 FMA + integer ALU + 128 KB L1/L2
+     * working-set stride) per core in [cpus] and pins each thread directly via `taskset -p <mask> <tid>`.
+     * Unlike a trivial empty shell loop, this matches real-world mixed application/benchmark IPC so
+     * calibrated cluster factors stay faithful under actual device workloads.
+     */
+    private suspend fun startCpuLoad(cpus: List<Int>): CpuLoadHandle {
+        val running = AtomicBoolean(true)
+        val tids = IntArray(cpus.size)
+        val ready = CountDownLatch(cpus.size)
+        val deadlineNs = System.nanoTime() + LOAD_MAX_S * 1_000_000_000L
+        val threads = cpus.mapIndexed { idx, cpu ->
+            Thread({
+                tids[idx] = Process.myTid()
+                ready.countDown()
+                val buf = DoubleArray(16_384) { i -> 1.0 + (i and 255) * 0.00390625 }
+                var a = 1.1234567 + idx * 0.01
+                var b = 0.8765432 - idx * 0.01
+                var h = 0x9E3779B9.toInt() xor (cpu + 1)
+                var pos = 0
+                while (running.get() && System.nanoTime() < deadlineNs) {
+                    var step = 0
+                    while (step < 1024) {
+                        val v0 = buf[pos]
+                        val v1 = buf[(pos + 37) and 16_383]
+                        a = a * 1.0000001192092896 + v0 * 0.25 - b * 0.125
+                        b = b * 0.9999998807907104 + v1 * 0.25 + a * 0.0625
+                        h = (h * 16777619) xor (pos * 2654435761L).toInt()
+                        if (a > 1e6 || a < -1e6) a *= 1e-6
+                        if (b > 1e6 || b < -1e6) b *= 1e-6
+                        buf[pos] = (a - b) * 0.5 + (h and 255) * 0.001
+                        pos = (pos + 17) and 16_383
+                        step++
+                    }
+                }
+                // Prevent dead-code elimination by reading final accumulator into a volatile sink.
+                loadSink = a + b + h
+            }, "exyvolt-cal-cpu$cpu").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        ready.await(1L, TimeUnit.SECONDS)
+        val pinScript = cpus.indices.mapNotNull { i ->
+            val tid = tids[i].takeIf { it > 0 } ?: return@mapNotNull null
+            val mask = Integer.toHexString(1 shl cpus[i])
+            "taskset -p $mask $tid >/dev/null 2>&1"
+        }.joinToString("; ")
+        if (pinScript.isNotEmpty()) shell.exec("$pinScript; true")
+        return CpuLoadHandle(running, threads)
     }
 
-    private suspend fun stopCpuLoad(pids: List<Int>) {
-        if (pids.isNotEmpty()) shell.exec("kill ${pids.joinToString(" ")} 2>/dev/null; true")
-    }
+    @Volatile
+    private var loadSink: Double = 0.0
 
     private suspend fun segment(sampler: String, durationUs: Long, cond: Condition, block: Int, loaded: Boolean): Raw {
         val res = shell.exec("$SNAP\necho =MEAS\n${sampler.replace("@DUR_US@", durationUs.toString())}\necho =END\n$SNAP")
@@ -311,13 +373,14 @@ class PowerCalibrationEngine(
     }
 
     private companion object {
-        const val BLOCKS = 3
+        const val BLOCKS = 4
         const val SETTLE_MS = 1_500L
         const val SEGMENT_US = 5_000_000L
         const val SEGMENT_US_SAMPLED = 6_000_000L
         const val MIN_SAMPLED_READINGS = 10
-        const val LOAD_MAX_S = 12
-        const val CPU_TARGET_KHZ = 1_824_000
+        const val LOAD_MAX_S = 14
+        const val CPU_MIN_TARGET_KHZ = 1_200_000
+        const val CPU_MAX_TARGET_KHZ = 2_100_000
         const val PENDING_FILE = "power_cal_lock.txt"
 
         /** Model counters and live clocks formatted for [PowerMath.parseCounters]. */

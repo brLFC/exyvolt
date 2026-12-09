@@ -7,147 +7,146 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SocAttributionTest {
-    /** GPU with [gpuDyn] mW modeled and two CPU clusters totaling [cpuDyn] mW (factor [cpuFactor]). */
-    private fun pb(gpuDyn: Double, cpuDyn: Double, battery: Double?, cpuFactor: Double? = null) = PowerBreakdown(
+
+    private fun pb(
+        gpuActive: Double,
+        gpuMhz: Int = 874,
+        gpuMv: Double = 706.25,
+        gpuDyn: Double = 4000.0,
+        cpuDyn: Double = 500.0,
+        cpuActive: Double = 0.25,
+        battery: Double? = 9000.0,
+        cpuFactor: Double? = 1.0,
+        source: PowerSource = if (battery != null) PowerSource.COULOMB else PowerSource.ESTIMATE_CHARGING,
+        backlight: Double? = 0.30
+    ) = PowerBreakdown(
         blocks = listOf(
-            BlockPower("CPUCL3", "Prime", 2000, 800.0, 0.5, cpuDyn * 0.25, cpuFactor),
-            BlockPower("CPUCL2", "CL2", 2000, 800.0, 0.5, cpuDyn * 0.75, cpuFactor),
-            BlockPower("G3D", "GPU", 874, 706.25, 0.9, gpuDyn)
+            BlockPower("G3D", "GPU", gpuMhz, gpuMv, gpuActive, gpuDyn, coreCount = 1),
+            BlockPower("CPUCL3", "Prime", 2400, 850.0, cpuActive, cpuDyn * 0.4, cpuFactor, coreCount = 1),
+            BlockPower("CPUCL2", "CL2", 2000, 800.0, cpuActive, cpuDyn * 0.6, cpuFactor, coreCount = 3)
         ),
         batteryMw = battery,
-        intervalMs = 2500,
-        fromCurve = false
+        intervalMs = 1000,
+        fromCurve = false,
+        source = source,
+        backlightFraction = backlight
     )
 
     private fun PowerBreakdown.mw(domain: String) = blocks.single { it.domain == domain }.totalMw
     private fun PowerBreakdown.cpu() = blocks.filter { it.domain != "G3D" }.sumOf { it.totalMw }
 
     @Test
-    fun baseComesOnlyFromReadingsWithTheGpuAndCpuNearlyIdle() {
-        // Battery - CPU - light GPU * 0.25.
-        assertEquals(1800.0 - 300.0 - 50.0, SocAttribution.baseSample(pb(200.0, 300.0, 1800.0))!!, 1e-9)
-        // CPU uses its calibrated factor.
-        assertEquals(1800.0 - 600.0 - 50.0, SocAttribution.baseSample(pb(200.0, 300.0, 1800.0, cpuFactor = 2.0))!!, 1e-9)
-        assertNull(SocAttribution.baseSample(pb(2000.0, 300.0, 4000.0)))
-        assertNull(SocAttribution.baseSample(pb(200.0, 2500.0, 4000.0)))
-        assertNull(SocAttribution.baseSample(pb(200.0, 300.0, null)))
-        // Never negative.
-        assertEquals(0.0, SocAttribution.baseSample(pb(200.0, 1400.0, 1000.0))!!, 1e-9)
+    fun exactConservationOfEnergyHoldsAcrossEveryWorkload() {
+        val cases = listOf(
+            // Idle screen
+            pb(gpuActive = 0.01, cpuDyn = 120.0, cpuActive = 0.05, battery = 1100.0),
+            // Sudden 1.8 W modem TX burst while SoC is idle
+            pb(gpuActive = 0.01, cpuDyn = 120.0, cpuActive = 0.05, battery = 2900.0),
+            // Heavy 1440p GPU shader on Exynos 2600
+            pb(gpuActive = 0.98, gpuMhz = 730, gpuMv = 612.5, cpuDyn = 900.0, cpuActive = 0.2, battery = 9000.0),
+            // Heavy all-core CPU benchmark, GPU idle
+            pb(gpuActive = 0.0, cpuDyn = 8000.0, cpuActive = 0.95, battery = 14000.0),
+            // Light 3D where prior overpredicts total battery draw
+            pb(gpuActive = 0.80, gpuMhz = 874, gpuMv = 706.25, cpuDyn = 400.0, cpuActive = 0.1, battery = 2400.0)
+        )
+        for (sample in cases) {
+            val out = SocAttribution.reconcile(sample, baseMw = 1000.0, profile = ChipProfiles.EXYNOS_2600)
+            assertEquals(sample.batteryMw!!, out.socMw + out.restMw!!, 1e-3)
+            assertFalse(out.overBattery)
+            assertTrue(out.blocks.all { it.totalMw >= 0.0 })
+            assertTrue(out.restMw!! >= 0.0)
+        }
     }
 
     @Test
-    fun baseFallsFastAndRisesSlowly() {
-        assertEquals(1500.0, SocAttribution.nextBase(null, 1500.0), 1e-9)
-        assertEquals(1250.0, SocAttribution.nextBase(1500.0, 1000.0), 1e-9)
-        assertEquals(1550.0, SocAttribution.nextBase(1500.0, 2000.0), 1e-9)
+    fun heavyGpuAbsorbsShaderIntensityWhileIdleGpuStaysCleanUnderModemBurst() {
+        // Heavy 3D game: GPU active 95%, battery 9.0 W, CPU ~1.0 W, base 1.2 W -> GPU absorbs ~6.8 W.
+        val game = pb(gpuActive = 0.95, gpuMhz = 730, gpuMv = 612.5, cpuDyn = 1000.0, battery = 9000.0)
+        val outGame = SocAttribution.reconcile(game, baseMw = 1200.0, profile = ChipProfiles.EXYNOS_2600)
+        assertTrue(outGame.gpuMeasured)
+        assertTrue(outGame.mw("G3D") in 6000.0..7200.0)
+        assertTrue(outGame.cpu() in 900.0..1200.0)
+        assertEquals(9000.0, outGame.socMw + outGame.restMw!!, 1e-3)
+
+        // Sudden +1.5 W modem TX burst while SoC is idle: Rest absorbs the burst, NOT idle GPU/CPU!
+        val burst = pb(gpuActive = 0.01, gpuMhz = 226, gpuMv = 487.5, cpuDyn = 120.0, cpuActive = 0.04, battery = 2700.0)
+        val outBurst = SocAttribution.reconcile(burst, baseMw = 1000.0, profile = ChipProfiles.EXYNOS_2600)
+        assertFalse(outBurst.gpuMeasured)
+        assertTrue(outBurst.mw("G3D") < 50.0)
+        assertTrue(outBurst.cpu() < 250.0)
+        assertTrue(outBurst.restMw!! > 2400.0)
     }
 
     @Test
-    fun busyGpuIsTheBatteryMinusBaseAndCpu() {
-        // Heavy shader: model reports 4.6 W, battery shows 18 W of GPU draw.
-        val out = SocAttribution.measure(pb(4600.0, 500.0, 20_000.0), baseMw = 1500.0, prev = null)
-        val gpu = out.blocks.single { it.domain == "G3D" }
-        assertEquals(18_000.0, gpu.totalMw, 1e-9)
-        assertEquals(18_000.0 / 706.25, gpu.currentA, 1e-9)
+    fun exynos1480ScaleInvariantGpuReconcilesEvenWithTinyDtCoefficient() {
+        // On Exynos 1480 (s5e8845), DT gpu power-coefficient is 625 (21x smaller than E2600's 13360),
+        // so raw dynMw tops out at 396 mW at 1300 MHz 100% load. MAP must still attribute real GPU W!
+        val e1480Game = PowerBreakdown(
+            blocks = listOf(
+                BlockPower("G3D", "GPU", 1300, 750.0, active = 0.95, dynMw = 376.0, coreCount = 1),
+                BlockPower("CPUCL1", "Big", 2200, 880.0, active = 0.25, dynMw = 650.0, dynFactor = 1.0, coreCount = 4),
+                BlockPower("CPUCL0", "CL0", 1400, 700.0, active = 0.20, dynMw = 150.0, dynFactor = 1.0, coreCount = 4)
+            ),
+            batteryMw = 5500.0,
+            intervalMs = 1000,
+            fromCurve = false,
+            source = PowerSource.TRAPEZOIDAL
+        )
+        val out = SocAttribution.reconcile(e1480Game, baseMw = 900.0, profile = ChipProfiles.EXYNOS_1480)
         assertTrue(out.gpuMeasured)
-        assertTrue(out.batteryMatched)
-        assertEquals(1500.0, out.baseMw!!, 1e-9)
-        // Rest of device becomes the baseline itself.
-        assertEquals(1500.0, out.restMw!!, 1e-9)
-        assertFalse(out.overBattery)
-        // Light CPU stays untouched.
-        assertNull(out.cpuScale)
-        assertEquals(500.0, out.cpu(), 1e-9)
+        assertTrue("Expected GPU ~3.7 W on E1480, got ${out.mw("G3D")}", out.mw("G3D") in 3300.0..4100.0)
+        assertEquals(5500.0, out.socMw + out.restMw!!, 1e-3)
     }
 
     @Test
-    fun busyCpuWithIdleGpuTakesTheWholeGap() {
-        // Stress-test snapshot: calibrated CPU 11.66 W, idle GPU, battery 19.68 W.
-        val stress = pb(40.0, 11_660.0, 19_680.0)
-        val out = SocAttribution.measure(stress, baseMw = 1000.0, prev = null)
-        val cpu = 19_680.0 - 1000.0 - 40.0
-        assertEquals(cpu / 11_660.0, out.cpuScale!!, 1e-9)
-        assertEquals(cpu, out.cpu(), 1e-6)
-        // All clusters scale proportionally.
-        assertEquals(cpu * 0.75, out.mw("CPUCL2"), 1e-6)
-        // Idle GPU stays on the model and the displayed remainder is the baseline.
+    fun brightnessCompensatedBaseTrackerAdaptsImmediatelyToPanelBacklight() {
+        val tracker = SocAttribution.BaseTracker()
+        // Learn quiet idle baseline at 10% backlight (battery 1000 mW, tiny SoC load).
+        val quietLow = pb(gpuActive = 0.0, cpuDyn = 80.0, cpuActive = 0.03, battery = 1000.0, backlight = 0.10)
+        tracker.observe(quietLow, ChipProfiles.EXYNOS_2600)
+        val baseLow = tracker.estimateBaseMw(quietLow)
+        assertEquals(920.0, baseLow, 1e-6)
+
+        // User raises brightness to 90% (+0.80 * 1200 mW = +960 mW) while launching a heavy GPU load.
+        // Base immediately shifts by +960 mW instead of dumping screen power onto the GPU!
+        val loadBright = pb(gpuActive = 0.90, cpuDyn = 600.0, cpuActive = 0.25, battery = 6000.0, backlight = 0.90)
+        assertNull(tracker.observe(loadBright, ChipProfiles.EXYNOS_2600)) // not quiet -> does not pollute base
+        val baseBright = tracker.estimateBaseMw(loadBright)
+        assertEquals(920.0 + 0.80 * SocAttribution.OLED_FULL_MW, baseBright, 1e-6)
+    }
+
+    @Test
+    fun coulombHasZeroEmaLagWhileTrapezoidalSmoothsSteadyAdc() {
+        val prev = SocAttribution.reconcile(
+            pb(gpuActive = 0.90, battery = 9000.0, source = PowerSource.COULOMB),
+            baseMw = 1000.0
+        )
+        // Drop to 4 W on COULOMB: snaps in 1 tick (zero EMA lag!).
+        val curCoulomb = pb(gpuActive = 0.45, battery = 4000.0, source = PowerSource.COULOMB)
+        val outCoulomb = SocAttribution.reconcile(curCoulomb, baseMw = 1000.0, prev = prev)
+        val outCoulombNoPrev = SocAttribution.reconcile(curCoulomb, baseMw = 1000.0, prev = null)
+        assertEquals(outCoulombNoPrev.mw("G3D"), outCoulomb.mw("G3D"), 1e-9)
+
+        // Small steady ripple on TRAPEZOIDAL ADC is gently smoothed while preserving exact sum == battery.
+        val prevTrap = SocAttribution.reconcile(
+            pb(gpuActive = 0.90, battery = 6000.0, source = PowerSource.TRAPEZOIDAL),
+            baseMw = 1000.0
+        )
+        val nextTrap = pb(gpuActive = 0.90, battery = 6300.0, source = PowerSource.TRAPEZOIDAL)
+        val rawTrap = SocAttribution.reconcile(nextTrap, baseMw = 1000.0, prev = null)
+        val smoothTrap = SocAttribution.reconcile(nextTrap, baseMw = 1000.0, prev = prevTrap)
+        assertTrue(smoothTrap.mw("G3D") > prevTrap.mw("G3D") && smoothTrap.mw("G3D") < rawTrap.mw("G3D"))
+        assertEquals(6300.0, smoothTrap.socMw + smoothTrap.restMw!!, 1e-3)
+    }
+
+    @Test
+    fun chargingModeUsesScaleInvariantGpuPriorAndClearsBatteryMatch() {
+        val charging = pb(gpuActive = 0.80, gpuMhz = 730, gpuMv = 643.75, battery = null, source = PowerSource.ESTIMATE_CHARGING)
+        val out = SocAttribution.reconcile(charging, baseMw = 1000.0, profile = ChipProfiles.EXYNOS_2600)
+        assertEquals(PowerSource.ESTIMATE_CHARGING, out.source)
+        assertFalse(out.batteryMatched)
         assertFalse(out.gpuMeasured)
-        assertEquals(40.0, out.mw("G3D"), 1e-9)
-        assertEquals(1000.0, out.restMw!!, 1e-6)
-        // CPU row keeps the same voltage: current scales alongside power.
-        assertEquals(out.mw("CPUCL3") / 800.0, out.blocks.single { it.domain == "CPUCL3" }.currentA, 1e-12)
-    }
-
-    @Test
-    fun cpuEntersAboveTheMeasureLimitAndLeavesBelowTheIdleLimit() {
-        val prevMatched = SocAttribution.measure(pb(40.0, 4000.0, 8040.0), 1000.0, null)
-        assertEquals(1.75, prevMatched.cpuScale!!, 1e-9)
-        // 2 W CPU: below entry threshold, stays on the model.
-        val mid = pb(40.0, 2000.0, 5000.0)
-        assertTrue(SocAttribution.measure(mid, 1000.0, null) === mid)
-        // Already matched on the previous tick, stays active; new scale is smoothed with previous.
-        val kept = SocAttribution.measure(mid, 1000.0, prevMatched)
-        val raw = (5000.0 - 1000.0 - 40.0) / 2000.0
-        assertEquals(1.75 + (raw - 1.75) * SocAttribution.SMOOTH, kept.cpuScale!!, 1e-9)
-        // Below 1.5 W returns to the model.
-        val low = pb(40.0, 1200.0, 3000.0)
-        assertTrue(SocAttribution.measure(low, 1000.0, kept) === low)
-    }
-
-    @Test
-    fun cpuScaleIsClamped() {
-        // Full brightness with a baseline learned in the dark: raw scale would exceed 3x.
-        val out = SocAttribution.measure(pb(40.0, 3000.0, 15_000.0), 500.0, null)
-        assertEquals(SocAttribution.CPU_SCALE_MAX, out.cpuScale!!, 1e-9)
-        // Model above battery: clamped to at least half.
-        val over = SocAttribution.measure(pb(40.0, 6000.0, 2500.0), 1000.0, null)
-        assertEquals(SocAttribution.CPU_SCALE_MIN, over.cpuScale!!, 1e-9)
-    }
-
-    @Test
-    fun bothBusySplitTheGapByUncertainty() {
-        // Gaming: 3 W calibrated CPU, 3 W modeled GPU, 12 W battery, 1.5 W base -> 4.5 W gap.
-        val out = SocAttribution.measure(pb(3000.0, 3000.0, 12_000.0), 1500.0, null)
-        val wc = (SocAttribution.CPU_SPREAD * 3000.0).let { it * it }
-        val wg = (SocAttribution.GPU_SPREAD * 3000.0).let { it * it }
-        val cpu = 3000.0 + 4500.0 * wc / (wc + wg)
-        assertEquals(cpu, out.cpu(), 1e-6)
-        // CPU absorbs a small share (~8%); GPU takes the rest, and total matches battery - base.
-        assertTrue(out.cpuScale!! in 1.10..1.14)
-        assertEquals(12_000.0 - 1500.0 - cpu, out.mw("G3D"), 1e-6)
-        assertEquals(12_000.0 - 1500.0, out.socMw, 1e-6)
-    }
-
-    @Test
-    fun measureNeedsBatteryBaseAndLoad() {
-        val busy = pb(4600.0, 500.0, 20_000.0)
-        assertTrue(SocAttribution.measure(busy, null, null) === busy)
-        val charging = pb(4600.0, 5000.0, null)
-        assertTrue(SocAttribution.measure(charging, 1500.0, null) === charging)
-        // GPU below entry threshold and light CPU: stays on the model.
-        val light = pb(600.0, 500.0, 2500.0)
-        assertTrue(SocAttribution.measure(light, 1500.0, null) === light)
-        assertFalse(light.gpuMeasured)
-        assertFalse(light.batteryMatched)
-    }
-
-    @Test
-    fun alreadyMeasuredGpuStaysMeasuredDownToTheIdleLimitAndIsSmoothed() {
-        val prev = SocAttribution.measure(pb(4600.0, 500.0, 5000.0), 1500.0, null)
-        assertEquals(3000.0, prev.mw("G3D"), 1e-9)
-        // 600 mW modeled: below entry threshold, but matched on previous tick so stays measured.
-        val out = SocAttribution.measure(pb(600.0, 500.0, 4000.0), baseMw = 1500.0, prev = prev)
-        // Raw reading 2000 mW, smoothed halfway with the previous value.
-        assertEquals(2500.0, out.mw("G3D"), 1e-9)
-        // Below 400 mW returns to the model.
-        val idle = pb(300.0, 500.0, 2500.0)
-        assertTrue(SocAttribution.measure(idle, 1500.0, out) === idle)
-    }
-
-    @Test
-    fun measuredGpuIsNeverNegative() {
-        // Battery below base + CPU: GPU clamped to zero, never negative.
-        val out = SocAttribution.measure(pb(1000.0, 1200.0, 2000.0), baseMw = 1500.0, prev = null)
-        assertEquals(0.0, out.mw("G3D"), 1e-9)
+        assertNull(out.restMw)
+        assertEquals(SocAttribution.gpuPriorMw(charging.blocks.first(), ChipProfiles.EXYNOS_2600), out.mw("G3D"), 1e-6)
     }
 }

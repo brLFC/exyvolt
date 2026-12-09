@@ -28,6 +28,19 @@ enum class AsvLayout {
 }
 
 /**
+ * Offscreen 3D workload tier for [Heavy3dBench] (shared by Auto-Sweep Phase 2 and Silicon DNA).
+ * Keeps flagship and mid-range Xclipse GPUs saturated (~98% GPU-bound) while keeping frame times
+ * safely below sgpu IB/IFPO watchdog thresholds on 2–4 WGP chips (Exynos 1480 / 1580).
+ */
+enum class Heavy3dTier {
+    /** 2560x1440 (1440p) + 48 dynamic clustered lights (Xclipse 960 / 940). */
+    FLAGSHIP,
+
+    /** 1920x1080 (1080p) + 32 dynamic clustered lights (Xclipse 540 / 530). */
+    MIDRANGE
+}
+
+/**
  * Per-Exynos differences: sysfs paths, clusters, fvmap levels, and supported features.
  * Domain indices, levels, and offsets are verified by te_curve on each device; clocks and policies
  * come from each chip's support log.
@@ -65,7 +78,15 @@ data class ChipProfile(
      * android14-6.1 (2400) requests SEC_BATTERY_CURRENT_MA from the fuel gauge; 2600 and android15-6.6
      * (1580) report uA. See [BatteryMath.currentMa].
      */
-    val batteryCurrentMa: Boolean = false
+    val batteryCurrentMa: Boolean = false,
+    /** Pure-raster 3D benchmark tier matching this chip's WGP count and memory bandwidth. */
+    val heavy3dTier: Heavy3dTier = Heavy3dTier.FLAGSHIP,
+    /**
+     * Scale-invariant typical peak GPU power prior (mW, battery side at max clock, 100% active)
+     * used by [SocAttribution] instead of Samsung's chip-inconsistent DT `power-coefficient`
+     * (which is 21x smaller on Exynos 1480 than on Exynos 2600/2400/1580).
+     */
+    val gpuNominalMaxMw: Double = 6000.0
 ) {
     val label: String get() = "$name ($soc)"
     val siliconDecode: Boolean get() = asvLayout != AsvLayout.NONE
@@ -103,21 +124,27 @@ data class ChipProfile(
 
     /**
      * Power model counters formatted for [PowerMath.parseCounters]: wall clock, /proc/stat, per-cluster
-     * time_in_state, GPU time per clock, and te_curve table; with [withCur], also current clocks
-     * (CF and GF lines). Uses shell builtins only (no per-file fork) so everything is sampled within a
-     * few ms of WALL and the interval between readings stays accurate.
+     * time_in_state, GPU time per clock, panel backlight (`BL`), battery average current (`BA`),
+     * optional hardware fuel-gauge coulomb registers (`FG`, when [fgPath] is supplied), and `te_curve`
+     * table; with [withCur], also current clocks (`CF` and `GF`). Uses shell builtins only (no per-file
+     * fork) so everything is sampled tightly around `WALL` and window intervals stay exact.
      */
-    fun powerCountersScript(withCur: Boolean = false): String {
+    fun powerCountersScript(withCur: Boolean = false, fgPath: String? = null): String {
         val ps = policies.joinToString(" ")
         val cur = if (!withCur) "" else """
             for p in $ps; do f=; read -r f < /sys/devices/system/cpu/cpufreq/§p/scaling_cur_freq; echo "CF §p §f"; done 2>/dev/null
             g=; read -r g 2>/dev/null < $gpuDevfreqDir/cur_freq; echo "GF §g"
         """.trimIndent() + "\n"
+        val fgSnippet = if (fgPath.isNullOrBlank()) "" else """
+            fgv=; while IFS= read -r l; do case §l in 0x09:*|0x4d:*|0x4e:*|0x4D:*|0x4E:*) set -- §l; fgv="§fgv §1§2";; esac; done 2>/dev/null < $fgPath; [ -n "§fgv" ] && echo "FG§fgv"
+        """.trimIndent() + "\n"
         return ("""
             echo "WALL=§EPOCHREALTIME"
             while read -r l; do case §l in cpu[0-9]*) echo "PS §l";; cpu*) ;; *) break;; esac; done < /proc/stat
             for p in $ps; do while read -r f t x; do [ -n "§t" ] && [ -z "§x" ] && echo "TS §p §f §t"; done 2>/dev/null < /sys/devices/system/cpu/cpufreq/§p/stats/time_in_state; done
-        """.trimIndent() + "\n" + gpuTimeScript() + "\n" + cur + """
+        """.trimIndent() + "\n" + gpuTimeScript() + "\n" + cur + fgSnippet + """
+            ba=; read -r ba 2>/dev/null < ${HardwareSpec.BAT_DIR}/current_avg; [ -n "§ba" ] && echo "BA §ba"
+            bl=; bm=; read -r bl 2>/dev/null < /sys/class/backlight/panel/brightness; read -r bm 2>/dev/null < /sys/class/backlight/panel/max_brightness; [ -n "§bl" ] && [ -n "§bm" ] && echo "BL §bl §bm"
             T=/sys/module/te_curve/parameters/table; [ -r §T ] && while read -r l || [ -n "§l" ]; do echo "TC §l"; done 2>/dev/null < §T
             true
         """.trimIndent()).replace('§', '$')
@@ -150,7 +177,9 @@ object ChipProfiles {
             226 to 487_500, 298 to 518_750, 356 to 525_000, 408 to 531_250, 461 to 556_250,
             509 to 562_500, 557 to 581_250, 605 to 606_250, 653 to 612_500, 730 to 643_750,
             797 to 668_750, 874 to 706_250, 903 to 712_500, 980 to 743_750
-        )
+        ),
+        heavy3dTier = Heavy3dTier.FLAGSHIP,
+        gpuNominalMaxMw = 6500.0
     )
 
     /**
@@ -182,7 +211,9 @@ object ChipProfiles {
             252 to 493_750, 350 to 518_750, 456 to 537_500, 545 to 556_250, 648 to 581_250,
             710 to 593_750, 806 to 612_500, 883 to 631_250, 937 to 650_000, 1095 to 712_500
         ),
-        batteryCurrentMa = true
+        batteryCurrentMa = true,
+        heavy3dTier = Heavy3dTier.FLAGSHIP,
+        gpuNominalMaxMw = 6500.0
     )
 
     /**
@@ -216,7 +247,9 @@ object ChipProfiles {
         referenceG3d = listOf(
             450 to 525_000, 544 to 543_750, 648 to 562_500, 750 to 581_250, 864 to 618_750,
             960 to 650_000, 1025 to 668_750, 1152 to 725_000, 1300 to 781_250
-        )
+        ),
+        heavy3dTier = Heavy3dTier.MIDRANGE,
+        gpuNominalMaxMw = 3500.0
     )
 
     /**
@@ -249,7 +282,9 @@ object ChipProfiles {
             450 to 531_250, 544 to 550_000, 648 to 562_500, 750 to 581_250, 864 to 612_500,
             960 to 643_750, 1025 to 662_500, 1152 to 706_250, 1300 to 750_000
         ),
-        batteryCurrentMa = true
+        batteryCurrentMa = true,
+        heavy3dTier = Heavy3dTier.MIDRANGE,
+        gpuNominalMaxMw = 2800.0
     )
 
     val ALL: List<ChipProfile> = listOf(EXYNOS_2600, EXYNOS_2400, EXYNOS_1580, EXYNOS_1480)

@@ -1,8 +1,5 @@
 package com.exyvolt.app.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -42,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import com.exyvolt.app.R
 import com.exyvolt.app.core.AutoSweepProgress
 import com.exyvolt.app.core.ChipProfiles
+import com.exyvolt.app.core.DnaMath
 import com.exyvolt.app.core.FvPoint
 import com.exyvolt.app.core.HardwareSpec
 import com.exyvolt.app.core.SweepCrash
@@ -81,13 +78,27 @@ internal fun InstrumentSweep(state: KernelUiState, vm: KernelViewModel) {
             ) { sub ->
                 when (sub) {
                     SweepSubTab.AUTO -> AutoSweepFrostedPane(state.sweep, state.canMutateHardware, state.sweepInterruption, state.sweepCaps, vm) {
+                        val g3dStock = remember(state.fvmapPoints, state.factoryG3d) {
+                            state.fvmapPoints.filter { it.domain == "G3D" }.ifEmpty { state.factoryG3d }
+                        }
+                        val availGpuKhz = remember(state.clockDomains) {
+                            state.clockDomains.firstOrNull { it.key == "G3D" }
+                                ?.availableFreqsKhz?.takeIf { it.isNotEmpty() }?.toSet()
+                                ?: ChipProfiles.current.gpuFreqsKhz.toSet()
+                        }
+                        val dnaClockOptions = remember(g3dStock, state.curvaPoints, availGpuKhz) {
+                            DnaMath.clockOptionsFromCurve(g3dStock, state.curvaPoints, availGpuKhz)
+                        }
                         SiliconDnaCard(
                             dna = state.dna,
                             hw = state.canMutateHardware,
                             usable = curveUsable(state),
                             charging = state.telemetry?.batteryStatus?.trim() in setOf("Charging", "Full"),
+                            siopOn = state.telemetry?.siopDisabled != true,
                             railsAvailable = state.railsAvailable,
                             busy = state.busy,
+                            clockOptions = dnaClockOptions,
+                            selectedKhz = state.selectedDnaKhz,
                             vm = vm
                         )
                     }
@@ -122,16 +133,21 @@ internal fun AutoSweepFrostedPane(
     dnaCard: @Composable () -> Unit
 ) {
     val pal = LocalExyPalette.current
-    val ctx = LocalContext.current
     val profile = ChipProfiles.current
     val sweepOnChip = profile.autoSweep
     var includeValidation by remember { mutableStateOf(true) }
     var showInfo by remember { mutableStateOf(false) }
     var showLogModal by remember { mutableStateOf(false) }
     val logText = sw.fullAnalysisLog.ifBlank { sw.logLines.joinToString("\n") }
-    val copyLog: () -> Unit = {
-        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("ExyVolt Auto-Sweep", logText))
+    val sweepShareSubject = stringResource(R.string.sweep_share_subject)
+    val shareLogChooser = stringResource(R.string.share_log_chooser)
+    val shareLog: () -> Unit = {
+        vm.shareTextLog(
+            kind = "autosweep",
+            content = logText,
+            subject = sweepShareSubject,
+            chooserTitle = shareLogChooser
+        )
     }
 
     // Scrollable: with results and log output, content exceeds screen height.
@@ -144,7 +160,7 @@ internal fun AutoSweepFrostedPane(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         interruption?.let { intr ->
-            val interruptedClipLabel = stringResource(R.string.sweep_clip_interrupted)
+            val intrShareSubject = stringResource(R.string.sweep_interrupted_share_subject)
             FrostedSurface(modifier = Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.sweep_interrupted_title), style = CardTitleStyle, color = pal.warn)
@@ -160,9 +176,13 @@ internal fun AutoSweepFrostedPane(
                 Text(stringResource(R.string.sweep_interrupted_log_hint), fontSize = 10.5.sp, color = pal.inkDim)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    GlassMiniButton(stringResource(R.string.sweep_btn_copy_report), pal.accent2) {
-                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText(interruptedClipLabel, intr.report))
+                    GlassMiniButton(stringResource(R.string.action_share_log), pal.accent2) {
+                        vm.shareTextLog(
+                            kind = "sweep-interrupted",
+                            content = intr.report,
+                            subject = intrShareSubject,
+                            chooserTitle = shareLogChooser
+                        )
                     }
                     GlassMiniButton(stringResource(R.string.sweep_btn_dismiss), pal.inkMuted, onClick = vm::dismissSweepInterruption)
                 }
@@ -228,7 +248,7 @@ internal fun AutoSweepFrostedPane(
                     GlassMiniButton(stringResource(R.string.sweep_btn_apply_uv), pal.accent, enabled = hw, onClick = vm::saveSweepCurveAndApply)
                 }
                 if (sw.logLines.isNotEmpty()) {
-                    GlassMiniButton(stringResource(R.string.sweep_btn_copy_log), pal.inkPrimary, onClick = copyLog)
+                    GlassMiniButton(stringResource(R.string.action_share_log), pal.inkPrimary, onClick = shareLog)
                     GlassMiniButton(stringResource(R.string.sweep_btn_view_log), pal.inkMuted) { showLogModal = true }
                 }
             }
@@ -298,10 +318,7 @@ internal fun AutoSweepFrostedPane(
         subtitle = liveModalSub,
         onDismiss = { showLogModal = false },
         actions = {
-            GlassMiniButton(stringResource(R.string.sweep_btn_copy_log), pal.accent2) {
-                copyLog()
-                showLogModal = false
-            }
+            GlassMiniButton(stringResource(R.string.action_share_log), pal.accent2, onClick = shareLog)
         }
     ) {
         val logScroll = rememberScrollState()

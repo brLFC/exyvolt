@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
+import com.exyvolt.app.BuildConfig
 import com.exyvolt.app.R
 import com.exyvolt.app.core.ChipProfiles
 import com.exyvolt.app.core.ClockRequests
@@ -16,6 +17,8 @@ import com.exyvolt.app.core.KmiMath
 import com.exyvolt.app.core.LocalizedThrowable
 import com.exyvolt.app.core.SiliconDnaEngine
 import com.exyvolt.app.core.SiliconDnaReport
+import com.exyvolt.app.core.SiliconMath
+import com.exyvolt.app.core.SiliconReport
 import com.exyvolt.app.core.StockSource
 
 /** Localized UI helpers mapping pure-Kotlin core enums and domain keys to Android string resources. */
@@ -35,17 +38,18 @@ internal fun CurvaOrigin.uiLabel(): String = stringResource(labelRes())
 @Composable
 internal fun CurvaSource.uiLabel(): String = origin.uiLabel()
 
+@StringRes
+internal fun StockSource.labelRes(): Int = when (this) {
+    StockSource.FVMAP -> R.string.stock_fvmap
+    StockSource.CORRECTED -> R.string.stock_corrected
+    StockSource.SNAPSHOT -> R.string.stock_snapshot
+    StockSource.BOOT -> R.string.stock_boot
+    StockSource.FUSES -> R.string.stock_fuses
+    StockSource.UNVERIFIED -> R.string.stock_unverified
+}
+
 @Composable
-internal fun StockSource.uiLabel(): String = stringResource(
-    when (this) {
-        StockSource.FVMAP -> R.string.stock_fvmap
-        StockSource.CORRECTED -> R.string.stock_corrected
-        StockSource.SNAPSHOT -> R.string.stock_snapshot
-        StockSource.BOOT -> R.string.stock_boot
-        StockSource.FUSES -> R.string.stock_fuses
-        StockSource.UNVERIFIED -> R.string.stock_unverified
-    }
-)
+internal fun StockSource.uiLabel(): String = stringResource(labelRes())
 
 @Composable
 internal fun DnaMath.Source.uiLabel(): String = stringResource(
@@ -124,28 +128,28 @@ internal fun thermalZoneUi(zone: String): String =
         else -> zone
     }
 
+@StringRes
+internal fun siliconDomainLabelRes(key: String, soc: String = ChipProfiles.current.soc): Int? = when (key) {
+    "DSU" -> R.string.dom_dsu
+    "MIF" -> R.string.dom_mif
+    "INT" -> R.string.dom_int
+    "CPUCL3" -> R.string.dom_prime_cl3
+    "CPUCL2" -> if (soc == "s5e9965") R.string.dom_mid_high_cl2 else R.string.dom_prime_cl2
+    "CPUCL1H" -> R.string.dom_mid_high_cl1h
+    "CPUCL1L" -> R.string.dom_mid_low_cl1l
+    "CPUCL1" -> when (soc) {
+        "s5e9965" -> R.string.dom_mid_low_cl1
+        "s5e8845" -> R.string.dom_big_cl1
+        else -> R.string.dom_mid_cl1
+    }
+    "CPUCL0" -> R.string.dom_little_cl0
+    else -> null
+}
+
 /** Localized label for a Silicon report domain (falls back to the core label for unknown domains). */
 @Composable
-internal fun siliconDomainUi(key: String, fallback: String): String {
-    val soc = ChipProfiles.current.soc
-    val res = when (key) {
-        "DSU" -> R.string.dom_dsu
-        "MIF" -> R.string.dom_mif
-        "INT" -> R.string.dom_int
-        "CPUCL3" -> R.string.dom_prime_cl3
-        "CPUCL2" -> if (soc == "s5e9965") R.string.dom_mid_high_cl2 else R.string.dom_prime_cl2
-        "CPUCL1H" -> R.string.dom_mid_high_cl1h
-        "CPUCL1L" -> R.string.dom_mid_low_cl1l
-        "CPUCL1" -> when (soc) {
-            "s5e9965" -> R.string.dom_mid_low_cl1
-            "s5e8845" -> R.string.dom_big_cl1
-            else -> R.string.dom_mid_cl1
-        }
-        "CPUCL0" -> R.string.dom_little_cl0
-        else -> null
-    }
-    return res?.let { stringResource(it) } ?: fallback
-}
+internal fun siliconDomainUi(key: String, fallback: String): String =
+    siliconDomainLabelRes(key)?.let { stringResource(it) } ?: fallback
 
 /** Localizes cluster tier names embedded in a clock-domain header label. */
 @Composable
@@ -153,16 +157,20 @@ internal fun clockDomainLabelUi(label: String): String = label
     .replace("Mid Baixo", stringResource(R.string.cluster_mid_low))
     .replace("Mid Alto", stringResource(R.string.cluster_mid_high))
 
+@StringRes
+internal fun siliconOtherGroupLabelRes(label: String): Int? = when (label) {
+    "Vídeo" -> R.string.silicon_other_video
+    "Áudio/VPS" -> R.string.silicon_other_audio_vps
+    "Áudio" -> R.string.silicon_other_audio
+    "Câmera" -> R.string.silicon_other_camera
+    "Tela" -> R.string.silicon_other_display
+    else -> null
+}
+
 /** Localizes peripheral block names emitted by `SiliconMath.otherGroups`. */
 @Composable
-internal fun siliconOtherGroupUi(label: String): String = when (label) {
-    "Vídeo" -> stringResource(R.string.silicon_other_video)
-    "Áudio/VPS" -> stringResource(R.string.silicon_other_audio_vps)
-    "Áudio" -> stringResource(R.string.silicon_other_audio)
-    "Câmera" -> stringResource(R.string.silicon_other_camera)
-    "Tela" -> stringResource(R.string.silicon_other_display)
-    else -> label
-}
+internal fun siliconOtherGroupUi(label: String): String =
+    siliconOtherGroupLabelRes(label)?.let { stringResource(it) } ?: label
 
 /** Builds localized labels for the exported Silicon DNA PNG card using the active app locale. */
 internal fun Context.buildDnaCardLabels(report: SiliconDnaReport): SiliconDnaEngine.CardLabels {
@@ -195,7 +203,80 @@ internal fun Context.buildDnaCardLabels(report: SiliconDnaReport): SiliconDnaEng
         labelMjFrame = getString(R.string.dna_card_lbl_mj_frame),
         labelTemp = getString(R.string.dna_card_lbl_temp),
         labelMethod = getString(R.string.dna_card_lbl_method),
-        methodValue = getString(R.string.dna_card_method_val, report.blocksUsed, report.blocksTotal, srcLabel)
+        methodValue = getString(R.string.dna_card_method_val, report.blocksUsed, report.blocksTotal, srcLabel),
+        footerLeft = "ExyVolt v${BuildConfig.VERSION_NAME}"
+    )
+}
+
+/** Builds a localized [SiliconQualityCardSpec] for rendering the Silicon Quality PNG card. */
+internal fun Context.buildSiliconQualityCardSpec(rep: SiliconReport): SiliconQualityCardSpec {
+    val soc = rep.socId ?: ChipProfiles.current.soc
+    val chipLine = listOfNotNull(rep.socName, rep.socId, rep.evt).joinToString(" · ").ifBlank { ChipProfiles.current.name }
+    val metaLine = listOfNotNull(
+        rep.asvTableVersion?.let { "ASV v$it" },
+        rep.lotId?.let { getString(R.string.silicon_lot, it) },
+        rep.referenceTable
+    ).joinToString(" · ")
+
+    val overallMv = rep.overallMarginMv
+    val overallPct = rep.overallMarginPct
+    val heroValue = when {
+        overallMv != null -> marginMvText(overallMv)
+        rep.asvTableVersion != null -> "ASV v${rep.asvTableVersion}"
+        else -> rep.socName ?: "Exynos"
+    }
+    val heroSubtitle = if (overallMv != null && overallPct != null) {
+        getString(R.string.silicon_card_png_overall, overallPct, rep.measuredDomains.size)
+    } else {
+        getString(R.string.silicon_card_png_no_margin)
+    }
+
+    val rows = rep.domains.map { d ->
+        val domLabel = siliconDomainLabelRes(d.key, soc)?.let { getString(it) } ?: d.label
+        val mv = d.meanMarginMv
+        val pct = d.meanMarginPct
+        val source = d.source?.takeIf { it != StockSource.FVMAP }
+        val sub = when {
+            pct == null -> getString(if (d.anchors.isEmpty()) R.string.silicon_no_ect_ref else R.string.silicon_volt_unexposed)
+            source != null -> "${"%.1f".format(pct)}% · ${getString(source.labelRes())}"
+            else -> getString(R.string.silicon_anchors_count, pct, d.measured.size)
+        }
+        SiliconDomainCardRow(
+            label = domLabel,
+            group = d.group,
+            marginText = mv?.let { marginMvText(it) } ?: "—",
+            negativeMargin = mv != null && mv < 0.0,
+            subText = sub
+        )
+    }
+
+    val uvNotice = rep.uvChecks.takeIf { it.isNotEmpty() }?.let {
+        getString(R.string.silicon_uv_detected, SiliconMath.shortDomains(it.map { c -> c.domain }))
+    }
+    val otherGroupsLine = rep.otherGroups.takeIf { it.isNotEmpty() }?.let { list ->
+        val joined = list.joinToString(" · ") { (k, g) ->
+            val name = siliconOtherGroupLabelRes(k)?.let { getString(it) } ?: k
+            "$name G$g"
+        }
+        getString(R.string.silicon_other_groups, joined)
+    }
+    val footerRight = listOfNotNull(
+        rep.referenceTable?.let { "ECT $it" },
+        rep.asbVersion?.let { "ASB v$it" }
+    ).joinToString(" · ")
+
+    return SiliconQualityCardSpec(
+        headerTitle = getString(R.string.silicon_card_png_header),
+        chipLine = chipLine,
+        metaLine = metaLine,
+        heroValue = heroValue,
+        heroSubtitle = heroSubtitle,
+        groupCount = rep.groupCount ?: 12,
+        domains = rows,
+        uvNotice = uvNotice,
+        otherGroupsLine = otherGroupsLine,
+        footerLeft = "ExyVolt v${BuildConfig.VERSION_NAME}",
+        footerRight = footerRight
     )
 }
 
@@ -340,8 +421,10 @@ internal fun CoreTextKey.stringRes(): Int = when (this) {
     CoreTextKey.DNA_PHASE_PMIC -> R.string.core_dna_phase_pmic
     CoreTextKey.DNA_PHASE_BLOCK_UV -> R.string.core_dna_phase_block_uv
     CoreTextKey.DNA_PHASE_BLOCK_STOCK -> R.string.core_dna_phase_block_stock
+    CoreTextKey.DNA_PHASE_COOLING -> R.string.core_dna_phase_cooling
     CoreTextKey.DNA_PHASE_DONE -> R.string.core_dna_phase_done
     CoreTextKey.DNA_ERR_NO_DROP -> R.string.core_dna_err_no_drop
+    CoreTextKey.DNA_ERR_CLOCK_UNAVAILABLE -> R.string.core_dna_err_clock_unavailable
     CoreTextKey.DNA_ERR_NO_NEIGHBOR -> R.string.core_dna_err_no_neighbor
     CoreTextKey.DNA_ERR_3D_STOPPED -> R.string.core_dna_err_3d_stopped
     CoreTextKey.DNA_ERR_3D_START_REASON -> R.string.core_dna_err_3d_start_reason

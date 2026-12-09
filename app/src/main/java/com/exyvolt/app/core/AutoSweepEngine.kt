@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
 
 @Immutable
@@ -56,6 +57,7 @@ class AutoSweepEngine(
     private val repo: KernelRepository,
     private val moduleEngine: ModuleEngine,
     private val bench: GpuBenchEngine = GpuBenchEngine(),
+    private val heavyBench: Heavy3dBench = Heavy3dBench(),
     private val shell: RootShell = RootShell(timeoutSeconds = 60L)
 ) {
     private val stateDir = File(context.filesDir, "sweep").apply { mkdirs() }
@@ -75,7 +77,7 @@ class AutoSweepEngine(
             "O Auto-Sweep ainda não foi adaptado ao ${profile.name}. Use o ajuste manual no Avançado."
 
         /** Max +1-step retries per clock in Phase 2 before reverting it to stock. */
-        const val MAX_VALIDATION_BUMPS = 3
+        const val MAX_VALIDATION_BUMPS = 5
 
         /** Max bounded thermal cooldown waits per clock before stopping on persistent thermal cap. */
         const val MAX_COOLDOWNS_PER_CLOCK = 2
@@ -304,6 +306,7 @@ class AutoSweepEngine(
         val glExecutor = Executors.newSingleThreadExecutor()
         val glDispatcher = glExecutor.asCoroutineDispatcher()
         val runner = bench.PersistentComputeRunner(groups = 1024)
+        val heavyRunner = heavyBench.PersistentHeavy3dRunner()
 
         try {
             val rGuard = shell.exec("insmod ${RootShell.shellQuote(guardKo)}")
@@ -915,10 +918,10 @@ class AutoSweepEngine(
                 log("curva pelos clocks medidos: " + targetsUv.withIndex().joinToString(" ") { (i, uv) -> "$i:${mv(uv)}" })
             }
 
-            // === PHASE 2: FULL 3D VALIDATION ===
+            // === PHASE 2: FULL 1080p HEAVY 3D VALIDATION (SHARED WITH SILICON DNA) ===
             if (runValidation && coroutineContext.isActive && results.isNotEmpty()) {
-                // Capture stock-voltage 3D golden reference BEFORE loading te_curve so frame-0 UV
-                // artifacts and dropped draws are detected immediately on every Phase 2 clock.
+                // Capture stock-voltage 1080p golden reference BEFORE loading te_curve so frame-0
+                // UV artifacts and dropped draws are detected immediately on every Phase 2 clock.
                 restoreStock(bounceKhz = profile.gpuMinKhz)
                 emit(
                     "Fase 2 · Validação 3D",
@@ -927,12 +930,14 @@ class AutoSweepEngine(
                     phaseUi = CoreText.Res(CoreTextKey.SWEEP_PHASE_2),
                     labelUi = CoreText.Res(CoreTextKey.SWEEP_DETAIL_P2_GOLDEN)
                 )
-                val goldenCapture = bench.captureRender3dGolden()
+                withContext(glDispatcher) { heavyRunner.open() }
+                val goldenCapture = withContext(glDispatcher) { heavyRunner.captureGolden() }
+                val cfg3d = heavyBench.config
                 val stock3dGolden = if (goldenCapture.ok && goldenCapture.goldenHash != null) {
-                    log("[3D GOLDEN] hash=0x${goldenCapture.goldenHash.toULong().toString(16)} frames=${goldenCapture.frames} (fábrica)")
+                    log("[3D GOLDEN ${cfg3d.label}] hash=0x${goldenCapture.goldenHash.toULong().toString(16)} frames=${goldenCapture.frames} (fábrica)")
                     goldenCapture.goldenHash
                 } else {
-                    log("WARN [3D GOLDEN] captura em fábrica falhou (${goldenCapture.error ?: "div=${goldenCapture.divergences}"}); usando autoverificação por clock")
+                    log("WARN [3D GOLDEN ${cfg3d.label}] captura em fábrica falhou (${goldenCapture.error ?: "div=${goldenCapture.divergences}"}); usando autoverificação por clock")
                     null
                 }
 
@@ -956,7 +961,7 @@ class AutoSweepEngine(
                 writeBreadcrumb(SweepCrash.Breadcrumb(phase = 2, khz = 0, mhz = 0, stage = SweepCrash.STAGE_LOAD, fingerprint = fp))
                 if (loadFullCurve()) {
                     timeline.clear()
-                    log("--- Fase 2: Validacao 3D (60k tri + mipmap + blend + 100% checksum vs fabrica + clock) ---")
+                    log("--- Fase 2: Validacao 3D pesada (${cfg3d.label} Deferred PBR + ${cfg3d.lightCount} luzes + PCF 5x5 + Bloom + 100% hash vs fabrica + clock) ---")
                     val updated = results.toMutableList()
                     for ((pos, item) in updated.withIndex()) {
                         if (!coroutineContext.isActive) break
@@ -1022,12 +1027,23 @@ class AutoSweepEngine(
 
                             if (runHit == null && runFvErr == null) {
                                 val clkBefore = readClockSnap()
-                                val benchRes = bench.runRender3dBench(durationMs = 4500L, expectedGolden = stock3dGolden)
+                                val stillActive = AtomicBoolean(true)
+                                val (benchRes, watch3d) = try {
+                                    measureWatched {
+                                        heavyRunner.measure(
+                                            durationMs = 4500L,
+                                            expectedGolden = stock3dGolden,
+                                            isActive = { stillActive.get() }
+                                        )
+                                    }
+                                } finally {
+                                    stillActive.set(false)
+                                }
                                 val clkAfter = readClockSnap()
                                 tempEndC = clkAfter.tempC
                                 r3d = benchRes
                                 clkVerdict = SweepGuards.evaluateClockWindow(khz, clkBefore, clkAfter)
-                                runHit = pollFaults()
+                                runHit = pollFaults(watch3d)
                                 if (runHit == null) runFvErr = verifyLiveFvmap(expectedClockUv)
                             }
 
@@ -1063,7 +1079,7 @@ class AutoSweepEngine(
                                 validated = true
                                 frames = r3d.frames
                                 log(
-                                    "[3D ${item.mhz}MHz ${mv(curUv)}mV] OK frames=${r3d.frames} div=0 " +
+                                    "[3D ${item.mhz}MHz ${mv(curUv)}mV] OK frames=${r3d.frames} (${"%.1f".format(r3d.ratePerSec)}fps) div=0 " +
                                         "res=${fmtPct(clkVerdict?.targetResidencyPct)} T=${fmtTemp(tempEndC)} g=+0"
                                 )
                                 break
@@ -1077,6 +1093,16 @@ class AutoSweepEngine(
                             }
                             log("[3D ${item.mhz}MHz ${mv(curUv)}mV] FAIL $lastError")
 
+                            // Recreate the persistent heavy 3D EGL context after a GPU reset or GL error.
+                            if (runHit != null || r3d?.error != null) {
+                                delay(600L)
+                                withContext(glDispatcher) {
+                                    heavyRunner.close()
+                                    heavyRunner.open()
+                                }
+                                pollFaults()
+                            }
+
                             // Back off by 1 step on this clock's deepest point so the solved curve changes.
                             val applied = plan.appliedDrop(target, targetsUv)
                             if (applied <= 0 || bumps >= MAX_VALIDATION_BUMPS) break
@@ -1084,7 +1110,6 @@ class AutoSweepEngine(
                             targetsUv = plan.solve(limits)
                             bumps++
                             log("  -> +1 passo (${mv(plan.voltageAt(target, targetsUv))}mV) e revalida")
-                            if (runHit != null) delay(600L)
                             writeBreadcrumb(SweepCrash.Breadcrumb(phase = 2, khz = 0, mhz = item.mhz, stage = SweepCrash.STAGE_LOAD, fingerprint = fp))
                             if (!loadFullCurve()) {
                                 lastError = "erro insmod ao recarregar a curva"
@@ -1151,6 +1176,7 @@ class AutoSweepEngine(
             withContext(NonCancellable) {
                 pendingFile.delete()
                 runCatching { withContext(glDispatcher) { runner.close() } }
+                runCatching { withContext(glDispatcher) { heavyRunner.close() } }
                 glDispatcher.close()
                 glExecutor.shutdownNow()
                 val df = HardwareSpec.GPU_DEVFREQ_DIR

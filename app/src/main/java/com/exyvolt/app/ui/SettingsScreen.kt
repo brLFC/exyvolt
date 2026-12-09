@@ -300,9 +300,25 @@ internal fun SettingsOverlayScreen(state: KernelUiState, vm: KernelViewModel) {
         val ksuLog = ksu?.logTail?.takeIf { it.isNotBlank() }
         if (ksuLog != null) {
             item {
+                val bootSubject = stringResource(R.string.boot_log_share_subject)
+                val shareChooser = stringResource(R.string.share_log_chooser)
                 FrostedSurface(modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.settings_boot_log_title), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkMuted)
-                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(stringResource(R.string.settings_boot_log_title), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkMuted)
+                        GlassMiniButton(stringResource(R.string.action_share_log), pal.accent2) {
+                            vm.shareTextLog(
+                                kind = "boot",
+                                content = ksuLog,
+                                subject = bootSubject,
+                                chooserTitle = shareChooser
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                     Text(ksuLog, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkPrimary)
                 }
             }

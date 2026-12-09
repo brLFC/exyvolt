@@ -31,24 +31,28 @@ internal object TickScripts {
     """.trimIndent().replace('§', '$')
 
     /** Telemetry (plus power counters when [withPower]): KEY=value lines. */
-    fun telemetry(p: ChipProfile, withPower: Boolean): String = READ_FNS + "\n" + telemetryBody(p, withPower)
+    fun telemetry(p: ChipProfile, withPower: Boolean, fgPath: String? = null): String =
+        READ_FNS + "\n" + telemetryBody(p, withPower, fgPath)
 
     /** Clocks and governors for the System tab. */
     fun clockDomains(p: ChipProfile): String = READ_FNS + "\n" + clockBody(p)
 
     /**
      * Battery sysfs attributes and CISD history (Diagnostics > Energy); BAT_OK when directory exists.
-     * When [withSlow] is false, skips [BatteryMath.SLOW_KEYS].
+     * When [withSlow] is false, skips [BatteryMath.SLOW_KEYS] and the two 4 KB CISD JSON dumps
+     * (which only change across hours/charge cycles) so 1.0 s fast ticks spawn zero external processes.
      */
     fun battery(withSlow: Boolean = true): String {
         val b = HardwareSpec.BAT_DIR
         val keys = if (withSlow) BatteryMath.SYSFS_KEYS else BatteryMath.SYSFS_KEYS - BatteryMath.SLOW_KEYS
-        return """
-            [ -d $b ] && echo BAT_OK
-            for k in ${keys.joinToString(" ")}; do v=; read -r v 2>/dev/null < $b/§k; echo "§k=§v"; done
+        val cisd = if (!withSlow) "" else """
             echo "---CISD---"; head -c 4096 $b/cisd_data_json 2>/dev/null; echo
             echo "---CISDD---"; head -c 4096 $b/cisd_data_d_json 2>/dev/null; echo
-        """.trimIndent().replace('§', '$')
+        """.trimIndent() + "\n"
+        return ("""
+            [ -d $b ] && echo BAT_OK
+            for k in ${keys.joinToString(" ")}; do v=; read -r v 2>/dev/null < $b/§k; echo "§k=§v"; done
+        """.trimIndent() + "\n" + cisd).trimEnd('\n').replace('§', '$')
     }
 
     /** Full tick in one root call: telemetry plus optional clocks and battery sections. */
@@ -57,9 +61,10 @@ internal object TickScripts {
         withPower: Boolean,
         withClocks: Boolean,
         withBattery: Boolean,
-        batterySlow: Boolean = true
+        batterySlow: Boolean = true,
+        fgPath: String? = null
     ): String = buildString {
-        append(READ_FNS).append('\n').append(telemetryBody(p, withPower))
+        append(READ_FNS).append('\n').append(telemetryBody(p, withPower, fgPath))
         if (withClocks) append("\necho $SEC_CLOCKS\n").append(clockBody(p))
         if (withBattery) append("\necho $SEC_BATTERY\n").append(battery(batterySlow))
         append("\ntrue")
@@ -79,7 +84,7 @@ internal object TickScripts {
     private fun nextMark(out: String, from: Int): Int =
         listOf(SEC_CLOCKS, SEC_BATTERY).map { out.indexOf(it, from) }.filter { it >= 0 }.minOrNull() ?: out.length
 
-    private fun telemetryBody(p: ChipProfile, withPower: Boolean): String {
+    private fun telemetryBody(p: ChipProfile, withPower: Boolean, fgPath: String? = null): String {
         val df = p.gpuDevfreqDir
         val dsu = HardwareSpec.DSU_DIR
         val tz = HardwareSpec.THERMAL_DIR
@@ -118,7 +123,7 @@ internal object TickScripts {
             rd $bat/voltage_now 0; echo "BAT_VOL=§v"
             rd $bat/batt_slate_mode 0; echo "BAT_SLATE=§v"
         """.trimIndent().replace('§', '$')
-        return if (withPower) body + "\n" + p.powerCountersScript() else body
+        return if (withPower) body + "\n" + p.powerCountersScript(fgPath = fgPath) else body
     }
 
     private fun clockBody(p: ChipProfile): String {

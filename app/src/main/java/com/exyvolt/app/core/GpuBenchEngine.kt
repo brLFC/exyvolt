@@ -73,21 +73,50 @@ class GpuBenchEngine {
             }
             return true
         }
+
+        internal fun checkGlState(where: String): String? {
+            val reset = GLES32.glGetGraphicsResetStatus()
+            if (reset != GLES32.GL_NO_ERROR) {
+                return "GL context reset 0x${reset.toString(16)} ($where)"
+            }
+            val err = GLES31.glGetError()
+            if (err != GLES31.GL_NO_ERROR) {
+                return "GL error 0x${err.toString(16)} ($where)"
+            }
+            return null
+        }
+
+        internal fun compileShader(type: Int, src: String): Int {
+            val sh = GLES31.glCreateShader(type)
+            GLES31.glShaderSource(sh, src)
+            GLES31.glCompileShader(sh)
+            val ok = IntArray(1)
+            GLES31.glGetShaderiv(sh, GLES31.GL_COMPILE_STATUS, ok, 0)
+            if (ok[0] == 0) {
+                val log = GLES31.glGetShaderInfoLog(sh)
+                GLES31.glDeleteShader(sh)
+                error("Erro ao compilar shader: $log")
+            }
+            return sh
+        }
+
+        internal fun linkProgram(vararg shaders: Int): Int {
+            val prog = GLES31.glCreateProgram()
+            shaders.forEach { GLES31.glAttachShader(prog, it) }
+            GLES31.glLinkProgram(prog)
+            val ok = IntArray(1)
+            GLES31.glGetProgramiv(prog, GLES31.GL_LINK_STATUS, ok, 0)
+            shaders.forEach { GLES31.glDeleteShader(it) }
+            if (ok[0] == 0) {
+                val log = GLES31.glGetProgramInfoLog(prog)
+                GLES31.glDeleteProgram(prog)
+                error("Erro ao linkar programa GLES: $log")
+            }
+            return prog
+        }
     }
 
-    private fun checkGlState(where: String): String? {
-        val reset = GLES32.glGetGraphicsResetStatus()
-        if (reset != GLES32.GL_NO_ERROR) {
-            return "GL context reset 0x${reset.toString(16)} ($where)"
-        }
-        val err = GLES31.glGetError()
-        if (err != GLES31.GL_NO_ERROR) {
-            return "GL error 0x${err.toString(16)} ($where)"
-        }
-        return null
-    }
-
-    private class EglSession(val width: Int, val height: Int) {
+    internal class EglSession(val width: Int, val height: Int) {
         val display: EGLDisplay
         val context: EGLContext
         val surface: EGLSurface
@@ -158,35 +187,6 @@ class GpuBenchEngine {
             EGL14.eglDestroyContext(display, context)
             EGL14.eglTerminate(display)
         }
-    }
-
-    private fun compileShader(type: Int, src: String): Int {
-        val sh = GLES31.glCreateShader(type)
-        GLES31.glShaderSource(sh, src)
-        GLES31.glCompileShader(sh)
-        val ok = IntArray(1)
-        GLES31.glGetShaderiv(sh, GLES31.GL_COMPILE_STATUS, ok, 0)
-        if (ok[0] == 0) {
-            val log = GLES31.glGetShaderInfoLog(sh)
-            GLES31.glDeleteShader(sh)
-            error("Erro ao compilar shader: $log")
-        }
-        return sh
-    }
-
-    private fun linkProgram(vararg shaders: Int): Int {
-        val prog = GLES31.glCreateProgram()
-        shaders.forEach { GLES31.glAttachShader(prog, it) }
-        GLES31.glLinkProgram(prog)
-        val ok = IntArray(1)
-        GLES31.glGetProgramiv(prog, GLES31.GL_LINK_STATUS, ok, 0)
-        shaders.forEach { GLES31.glDeleteShader(it) }
-        if (ok[0] == 0) {
-            val log = GLES31.glGetProgramInfoLog(prog)
-            GLES31.glDeleteProgram(prog)
-            error("Erro ao linkar programa GLES: $log")
-        }
-        return prog
     }
 
     /**
@@ -622,8 +622,10 @@ class GpuBenchEngine {
         /** Frames verified and count of checksum mismatches against the first frame (GPU compute error). */
         val checkedFrames = AtomicLong(0)
         val divergences = AtomicLong(0)
-        /** Paused: GPU stays idle (unloaded baseline). */
+        /** Paused: GPU stays idle (unloaded baseline or clean curve/clock transition). */
         @Volatile var paused = false
+        /** True while the render thread is actively executing a frame on the GPU. */
+        @Volatile var inFrame = false
         @Volatile var started = false
         @Volatile var error: String? = null
     }

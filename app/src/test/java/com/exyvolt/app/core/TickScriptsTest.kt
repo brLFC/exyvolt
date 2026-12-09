@@ -20,15 +20,20 @@ class TickScriptsTest {
     @Test
     fun scriptsUseOnlyShellBuiltins() {
         ChipProfiles.ALL.forEach { p ->
-            val all = TickScripts.tick(p, withPower = true, withClocks = true, withBattery = true)
+            val all = TickScripts.tick(p, withPower = true, withClocks = true, withBattery = true, batterySlow = true, fgPath = "/sys/class/power_supply/max77775-fuelgauge/fg_data")
             ProbePolicy.assertSafeCommand(all)
             assertFalse(all.contains('§'))
-            // Only id -u (outside mksh) and head for CISD history fork external processes.
+            // Only id -u (outside mksh) and head for CISD history (when batterySlow=true) fork external processes.
             val rest = all.replace("u=\$(id -u 2>/dev/null || echo -1)", "")
             listOf("$(", "`", "cat ", "awk", "sed ", "grep", "| tr", "ls -d", "printf").forEach { bad ->
                 assertFalse("${p.soc}: $bad", rest.contains(bad))
             }
             assertEquals(2, Regex("head -c 4096").findAll(all).count())
+            // Fast 1.0 s tick (batterySlow=false) must spawn ZERO head/external processes!
+            val fast = TickScripts.tick(p, withPower = true, withClocks = false, withBattery = true, batterySlow = false, fgPath = "/sys/class/power_supply/max77775-fuelgauge/fg_data")
+            assertEquals(0, Regex("head -c 4096").findAll(fast).count())
+            assertTrue(fast.contains("echo \"FG\$fgv\""))
+            assertTrue(fast.contains("echo \"BL \$bl \$bm\""))
         }
     }
 

@@ -97,9 +97,12 @@ object BatteryMath {
      */
     val SLOW_KEYS = setOf("fg_asoc")
 
-    /** [fresh] read without [SLOW_KEYS], carrying over their previous values from [prev]. */
+    /** [fresh] read without [SLOW_KEYS] / CISD, carrying over their previous values from [prev]. */
     fun keepSlow(fresh: BatteryDetails, prev: BatteryDetails?): BatteryDetails =
-        fresh.copy(asocPct = fresh.asocPct ?: prev?.asocPct)
+        fresh.copy(
+            asocPct = fresh.asocPct ?: prev?.asocPct,
+            history = fresh.history ?: prev?.history
+        )
 
     private val CISD_RE = Regex(""""([A-Z0-9_]+)"\s*:\s*"(-?\d+)"""")
 

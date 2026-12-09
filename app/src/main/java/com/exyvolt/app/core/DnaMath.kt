@@ -30,37 +30,27 @@ object DnaMath {
         val vbatUv: Int? = null
     )
 
-    /** Output of one sampler segment: start/end temperatures and samples. */
-    data class SegmentRaw(val tempStartMilliC: Int?, val tempEndMilliC: Int?, val samples: List<Sample>)
+    /** Output of one sampler segment: start/end temperatures, samples, and optional CPU load % (`CB`/`CE`). */
+    data class SegmentRaw(
+        val tempStartMilliC: Int?,
+        val tempEndMilliC: Int?,
+        val samples: List<Sample>,
+        /** Aggregate SoC CPU active percentage (0..100%) across the segment from `/proc/stat`, or null. */
+        val cpuActivePct: Double? = null
+    )
 
     /** MAX77775 VCELL: 78.125 uV per LSB. */
     const val VCELL_LSB_UV = 78.125
 
-    fun parseSegment(output: String): SegmentRaw {
-        var tStart: Int? = null
-        var tEnd: Int? = null
-        val samples = mutableListOf<Sample>()
-        output.lineSequence().forEach { raw ->
-            val parts = raw.trim().split(Regex("\\s+"))
-            when (parts.firstOrNull()) {
-                "B" -> tStart = parts.getOrNull(1)?.toIntOrNull()
-                "E" -> tEnd = parts.getOrNull(1)?.toIntOrNull()
-                "S" -> parseSampleTokens(parts)?.let { samples += it }
-            }
-        }
-        return SegmentRaw(tStart, tEnd, samples)
-    }
+    /** Parsed MAX77775 fuel-gauge snapshot (`0x09` VCELL + `0x4d`/`0x4e` 32-bit `QH:QL`). */
+    data class FgReading(val counter: Long?, val vcellUv: Int?)
 
-    private fun parseSampleTokens(parts: List<String>): Sample? {
-        val t0 = parts.getOrNull(1)?.toLongOrNull() ?: return null
-        val t1 = parts.getOrNull(2)?.toLongOrNull() ?: return null
+    /** Parses `0x09:0x.... 0x4d:0x.... 0x4e:0x....` tokens shared by Silicon DNA and live Power Blocks. */
+    fun parseFgTokens(tokens: Iterable<String>): FgReading {
         var qh: Int? = null
         var ql: Int? = null
         var vcell: Int? = null
-        var vbat: Int? = null
-        var cur: Int? = null
-        var gpu: Int? = null
-        for (tok in parts.drop(3)) {
+        for (tok in tokens) {
             val sep = tok.indexOf(':')
             if (sep <= 0) continue
             val key = tok.substring(0, sep).lowercase()
@@ -69,14 +59,68 @@ object DnaMath {
                 "0x09" -> vcell = hex16(value)?.let { (it * VCELL_LSB_UV).toInt() }
                 "0x4d" -> qh = hex16(value)
                 "0x4e" -> ql = hex16(value)
+            }
+        }
+        val counter = if (qh != null && ql != null) (qh.toLong() shl 16) or ql.toLong() else null
+        return FgReading(counter, vcell)
+    }
+
+    fun parseSegment(output: String): SegmentRaw {
+        var tStart: Int? = null
+        var tEnd: Int? = null
+        var cpuStart: Pair<Long, Long>? = null
+        var cpuEnd: Pair<Long, Long>? = null
+        val samples = mutableListOf<Sample>()
+        output.lineSequence().forEach { raw ->
+            val parts = raw.trim().split(Regex("\\s+"))
+            when (parts.firstOrNull()) {
+                "B" -> tStart = parts.getOrNull(1)?.toIntOrNull()
+                "E" -> tEnd = parts.getOrNull(1)?.toIntOrNull()
+                "CB" -> cpuStart = parseCpuAggLine(parts)
+                "CE" -> cpuEnd = parseCpuAggLine(parts)
+                "S" -> parseSampleTokens(parts)?.let { samples += it }
+            }
+        }
+        val cpuPct = if (cpuStart != null && cpuEnd != null) {
+            val (b0, tot0) = cpuStart!!
+            val (b1, tot1) = cpuEnd!!
+            val dt = tot1 - tot0
+            if (dt > 0L && b1 >= b0) ((b1 - b0) * 100.0 / dt).coerceIn(0.0, 100.0) else null
+        } else null
+        return SegmentRaw(tStart, tEnd, samples, cpuPct)
+    }
+
+    /** Parses `CB cpu u n s i io irq sirq steal ...` -> `(busy, total)`. */
+    private fun parseCpuAggLine(parts: List<String>): Pair<Long, Long>? {
+        val startIdx = if (parts.getOrNull(1)?.startsWith("cpu") == true) 2 else 1
+        if (parts.size < startIdx + 7) return null
+        val v = parts.drop(startIdx).map { it.toLongOrNull() ?: 0L }
+        val busy = v[0] + v[1] + v[2] + v.getOrElse(5) { 0L } + v.getOrElse(6) { 0L } + v.getOrElse(7) { 0L }
+        val idle = v[3] + v[4]
+        return busy to (busy + idle)
+    }
+
+    private fun parseSampleTokens(parts: List<String>): Sample? {
+        val t0 = parts.getOrNull(1)?.toLongOrNull() ?: return null
+        val t1 = parts.getOrNull(2)?.toLongOrNull() ?: return null
+        val tokens = parts.drop(3)
+        val fg = parseFgTokens(tokens)
+        var vbat: Int? = null
+        var cur: Int? = null
+        var gpu: Int? = null
+        for (tok in tokens) {
+            val sep = tok.indexOf(':')
+            if (sep <= 0) continue
+            val key = tok.substring(0, sep).lowercase()
+            val value = tok.substring(sep + 1)
+            when (key) {
                 "c" -> cur = value.toIntOrNull()
                 "v" -> vbat = value.toIntOrNull()?.takeIf { it > 1_000_000 }
                 "f" -> gpu = value.toIntOrNull()
             }
         }
-        val counter = if (qh != null && ql != null) (qh.toLong() shl 16) or ql.toLong() else null
         // Register is sampled mid-read of fg_data; midpoint is the best timestamp estimate.
-        return Sample((t0 + t1) / 2, counter, vcell, cur, gpu, vbat)
+        return Sample((t0 + t1) / 2, fg.counter, fg.vcellUv, cur, gpu, vbat)
     }
 
     private fun hex16(s: String): Int? =
@@ -129,10 +173,38 @@ object DnaMath {
         return if (sxx > 0.0) sxy / sxx else null
     }
 
+    /**
+     * Extracts hardware transition edges from the fuel-gauge staircase (`clean[i].counter !=
+     * clean[i-1].counter`), pairing each new cumulative count with the midpoint timestamp between
+     * the last read of the previous step and the first read of the new step.
+     *
+     * Eliminates the ±1.5–3% plateau-phase slope bias caused by regressing over repeated stale
+     * reads between MAX77775's 351.56 ms hardware integration ticks.
+     */
+    fun counterTransitions(samples: List<Sample>): List<Pair<Long, Long>> {
+        val clean = dropTornReads(samples)
+        if (clean.size < 2) return emptyList()
+        val c0 = clean.first().counter!!
+        val edges = ArrayList<Pair<Long, Long>>(clean.size / 3 + 2)
+        for (i in 1 until clean.size) {
+            val prev = clean[i - 1]
+            val cur = clean[i]
+            if (cur.counter != prev.counter) {
+                val tEdge = (prev.tUs + cur.tUs) / 2L
+                edges += tEdge to counterDelta(c0, cur.counter!!)
+            }
+        }
+        return edges
+    }
+
     /** Raw counter discharge rate (counts/s, positive while discharging since the counter counts down). */
     fun counterRatePerSecond(samples: List<Sample>): Double? {
         val clean = dropTornReads(samples)
         if (clean.size < MIN_COUNTER_SAMPLES) return null
+        val edges = counterTransitions(clean)
+        if (edges.size >= MIN_COUNTER_EDGES) {
+            return slopePerSecond(edges.map { it.first }, edges.map { it.second.toDouble() })?.let { -it }
+        }
         val c0 = clean.first().counter!!
         val y = clean.map { counterDelta(c0, it.counter!!).toDouble() }
         return slopePerSecond(clean.map { it.tUs }, y)?.let { -it }
@@ -140,6 +212,9 @@ object DnaMath {
 
     /** Minimum samples required for linear regression (~1.5 s of data). */
     const val MIN_COUNTER_SAMPLES = 20
+
+    /** Minimum hardware counter updates required to use phase-free transition-edge regression. */
+    const val MIN_COUNTER_EDGES = 5
 
     enum class Source(val label: String) {
         COULOMB("contador de carga do fuel gauge"),
@@ -249,6 +324,35 @@ object DnaMath {
     /** Saving for one A-B-B-A block (mW; positive = curve uses less power). Cancels linear drift. */
     fun blockSaving(a1: Double, b1: Double, b2: Double, a2: Double): Double = (a1 + a2) / 2.0 - (b1 + b2) / 2.0
 
+    /**
+     * Paired GPU die temperature delta for one A-B-B-A block (°C; negative = UV ran cooler than
+     * stock). Symmetric A-B-B-A cancels linear chassis warming across the block.
+     */
+    fun blockTempDelta(a1: Double, b1: Double, b2: Double, a2: Double): Double = (b1 + b2) / 2.0 - (a1 + a2) / 2.0
+
+    /**
+     * Symmetric intra-block background-burst check: returns `true` if either identically-configured
+     * pair (`|a1 - a2|` or `|b1 - b2|`) diverges by more than [maxAsymmetryPct] of the block mean.
+     *
+     * Completely neutral between Stock (A) and UV (B): rejects transient multi-watt Android/modem
+     * background spikes (such as a +3 W startup burst hitting a single segment) without biasing the
+     * Stock-vs-UV comparison.
+     */
+    fun isBurstContaminated(
+        a1: Double,
+        b1: Double,
+        b2: Double,
+        a2: Double,
+        maxAsymmetryPct: Double = MAX_PAIR_ASYMMETRY_PCT
+    ): Boolean {
+        val mean = (a1 + b1 + b2 + a2) / 4.0
+        if (!mean.isFinite() || mean <= 0.0) return true
+        return abs(a1 - a2) / mean > maxAsymmetryPct || abs(b1 - b2) / mean > maxAsymmetryPct
+    }
+
+    /** Max allowed relative spread between identical halves (`A1 vs A2` or `B1 vs B2`) of an A-B-B-A block. */
+    const val MAX_PAIR_ASYMMETRY_PCT = 0.15
+
     enum class Verdict { SAVES, NO_DIFFERENCE, COSTS_MORE, INCONCLUSIVE, UNSTABLE }
 
     /** Minimum valid blocks needed to reach a verdict. */
@@ -262,30 +366,153 @@ object DnaMath {
         else -> Verdict.NO_DIFFERENCE
     }
 
-    /**
-     * Test lock level: where the curve yields the largest dynamic power saving (~ f*V^2) among levels
-     * actually lowered by the curve. Avoids top clocks that heat up and throttle mid-run, and very low
-     * clocks where savings get buried in noise. Returns an index into [g3d] or null if none qualify.
-     */
-    fun chooseLockLevel(g3d: List<FvPoint>, steps: List<Int>, availableKhz: Set<Int>): Int? {
-        if (g3d.isEmpty() || steps.size != g3d.size) return null
-        val candidates = g3d.indices.filter { i ->
-            steps[i] < 0 && (availableKhz.isEmpty() || g3d[i].rateKhz in availableKhz)
-        }
-        if (candidates.isEmpty()) return null
-        fun gain(i: Int): Double {
-            val p = g3d[i]
-            val orig = p.origUv / 1e6
-            val target = (p.origUv + steps[i] * HardwareSpec.STEP_UV) / 1e6
-            return p.rateKhz * (orig * orig - target * target)
-        }
-        val maxKhz = g3d.maxOf { it.rateKhz }
-        val preferred = candidates.filter { g3d[it].rateKhz in LOCK_MIN_KHZ..LOCK_MAX_KHZ && g3d[it].rateKhz < maxKhz }
-        return (preferred.ifEmpty { candidates }).maxByOrNull { gain(it) }
-    }
+    /** Proportional safe clock band for automatic Silicon DNA selection (works across 980..1300 MHz SoCs). */
+    const val LOCK_MIN_FRAC = 0.45
+    const val LOCK_MAX_FRAC = 0.82
 
+    /** Legacy absolute bounds kept for reference and unit tests (corresponds to Exynos 2600's 980 MHz range). */
     const val LOCK_MIN_KHZ = 400_000
     const val LOCK_MAX_KHZ = 800_000
+
+    /** Upper safe clock (kHz) above which sustained heavy 3D is likely to trigger SIOP/TMU throttling. */
+    fun safeMaxKhz(maxKhz: Int): Int = (maxKhz * LOCK_MAX_FRAC).toInt()
+
+    /** True when [khz] sits above the sustained-load safe band for a GPU topping out at [maxKhz]. */
+    fun isHighClock(khz: Int, maxKhz: Int): Boolean = maxKhz > 0 && khz > safeMaxKhz(maxKhz)
+
+    /** One GPU clock lowered by the saved curve and eligible for Silicon DNA testing. */
+    data class ClockOption(
+        /** Matching index in `g3d` fvmap when exact, or `-1` when interpolated between neighboring fvmap points (e.g. E2400). */
+        val index: Int,
+        val khz: Int,
+        val origUv: Int,
+        val uvUv: Int,
+        val dropSteps: Int,
+        val recommended: Boolean = false
+    ) {
+        val mhz: Int get() = khz / 1000
+        val dropMv: Double get() = (origUv - uvUv) / 1000.0
+    }
+
+    /**
+     * All GPU driver clocks lowered by the curve (`uvUv < origUv`, interpolated via [PowerMath.interpCeil]
+     * exactly like the kernel driver so Exynos 2400 / 1580 intermediate clocks are included cleanly),
+     * sorted from highest to lowest clock, marking the recommended safe-band peak-gain clock.
+     */
+    fun clockOptions(g3d: List<FvPoint>, steps: List<Int>, availableKhz: Set<Int>): List<ClockOption> {
+        if (g3d.isEmpty() || steps.size != g3d.size) return emptyList()
+        val origPairs = g3d.map { it.rateKhz to it.origUv }
+        val uvPairs = g3d.indices.map { i ->
+            val p = g3d[i]
+            val target = (p.origUv + steps[i] * HardwareSpec.STEP_UV).coerceAtLeast(HardwareSpec.FLOOR_UV)
+            p.rateKhz to target
+        }
+        val exactIdxByKhz = g3d.indices.associateBy { g3d[it].rateKhz }
+        val driverClocks = if (availableKhz.isNotEmpty()) {
+            availableKhz.sortedDescending()
+        } else {
+            g3d.map { it.rateKhz }.distinct().sortedDescending()
+        }
+        val rawOpts = driverClocks.mapNotNull { khz ->
+            val origUv = PowerMath.interpCeil(origPairs, khz) ?: return@mapNotNull null
+            val uvUv = PowerMath.interpCeil(uvPairs, khz) ?: return@mapNotNull null
+            if (uvUv >= origUv) return@mapNotNull null
+            val exactIdx = exactIdxByKhz[khz] ?: -1
+            val dropSteps = if (exactIdx >= 0) {
+                steps[exactIdx]
+            } else {
+                -((origUv - uvUv) / HardwareSpec.STEP_UV).coerceAtLeast(1)
+            }
+            ClockOption(
+                index = exactIdx,
+                khz = khz,
+                origUv = origUv,
+                uvUv = uvUv,
+                dropSteps = dropSteps
+            )
+        }
+        if (rawOpts.isEmpty()) return emptyList()
+
+        val maxKhz = maxOf(
+            g3d.maxOf { it.rateKhz },
+            availableKhz.maxOrNull() ?: 0
+        )
+        val minBand = (maxKhz * LOCK_MIN_FRAC).toInt()
+        val maxBand = safeMaxKhz(maxKhz)
+        fun gain(o: ClockOption): Double {
+            val orig = o.origUv / 1e6
+            val target = o.uvUv / 1e6
+            return o.khz * (orig * orig - target * target)
+        }
+        val preferred = rawOpts.filter { it.khz in minBand..maxBand && it.khz < maxKhz }
+        val bestKhz = (preferred.ifEmpty { rawOpts }).maxByOrNull(::gain)?.khz
+        return rawOpts.map { it.copy(recommended = it.khz == bestKhz) }
+    }
+
+    /**
+     * Test lock level index in [g3d] when an exact fvmap level qualifies (legacy index-based API).
+     * Prefer [resolveLockTarget] so interpolated driver clocks (Exynos 2400 / 1580) are supported.
+     */
+    fun chooseLockLevel(g3d: List<FvPoint>, steps: List<Int>, availableKhz: Set<Int>): Int? {
+        val opts = clockOptions(g3d, steps, availableKhz)
+        val rec = opts.firstOrNull { it.recommended } ?: return null
+        if (rec.index >= 0) return rec.index
+        return opts.firstOrNull { it.index >= 0 }?.index
+    }
+
+    /** Builds selectable DNA clock options from cached stock G3D + `curva.txt` for the UI picker. */
+    fun clockOptionsFromCurve(
+        factoryG3d: List<FvPoint>,
+        curva: List<CurvaPoint>,
+        availableKhz: Set<Int>
+    ): List<ClockOption> {
+        if (factoryG3d.isEmpty() || curva.isEmpty()) return emptyList()
+        val g3d = factoryG3d.sortedBy { it.index }
+        val byIdx = curva.associateBy { it.index }
+        val steps = g3d.map { p ->
+            val target = byIdx[p.index]?.targetUv ?: p.origUv
+            if (target >= p.origUv) 0
+            else {
+                val floorMax = ((p.origUv - HardwareSpec.FLOOR_UV) / HardwareSpec.STEP_UV).coerceAtLeast(0)
+                val drop = ((p.origUv - target) / HardwareSpec.STEP_UV).coerceIn(0, minOf(HardwareSpec.MAX_GPU_DROP_STEPS, floorMax))
+                -drop
+            }
+        }
+        return clockOptions(g3d, steps, availableKhz)
+    }
+
+    /**
+     * Resolves the target [ClockOption] for [requestedKhz] (`null` = automatic recommended clock),
+     * supporting both exact fvmap clocks (E2600/E1480) and interpolated driver clocks (E2400/E1580).
+     */
+    fun resolveLockTarget(
+        g3d: List<FvPoint>,
+        steps: List<Int>,
+        availableKhz: Set<Int>,
+        requestedKhz: Int?
+    ): ClockOption? {
+        val opts = clockOptions(g3d, steps, availableKhz)
+        if (opts.isEmpty()) return null
+        return if (requestedKhz == null) {
+            opts.firstOrNull { it.recommended } ?: opts.first()
+        } else {
+            opts.firstOrNull { it.khz == requestedKhz }
+        }
+    }
+
+    /**
+     * Resolves the lock index in [g3d] for [requestedKhz] (`null` = automatic [chooseLockLevel]).
+     * Returns `null` if the requested clock is not lowered by the curve or not exposed by the driver.
+     */
+    fun resolveLockLevel(
+        g3d: List<FvPoint>,
+        steps: List<Int>,
+        availableKhz: Set<Int>,
+        requestedKhz: Int?
+    ): Int? {
+        val target = resolveLockTarget(g3d, steps, availableKhz, requestedKhz) ?: return null
+        return target.index.takeIf { it >= 0 }
+    }
 
     /** Neighboring level used to force a voltage transition (new voltage only applies on DVFS change). */
     fun neighborKhz(lockKhz: Int, availableKhz: List<Int>): Int? {

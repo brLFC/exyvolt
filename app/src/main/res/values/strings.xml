@@ -31,6 +31,10 @@
     <string name="action_done">Done</string>
     <string name="action_copy">COPY</string>
     <string name="action_share">SHARE</string>
+    <string name="action_share_log">Share log</string>
+    <string name="action_share_png">Share PNG</string>
+    <string name="share_log_chooser">Share log</string>
+    <string name="share_png_chooser">Share PNG</string>
     <string name="action_grant">Grant</string>
     <string name="banner_no_root">No root access: readings and adjustments are disabled.</string>
     <string name="no_root_period">No root access.</string>
@@ -199,9 +203,13 @@
     <string name="sweep_interrupted_title">AUTO-SWEEP INTERRUPTED</string>
     <string name="sweep_interrupted_reason">Reason: %1$s</string>
     <string name="sweep_interrupted_log_hint">The full report is also included in the support log.</string>
-    <string name="sweep_btn_copy_report">Copy report</string>
     <string name="sweep_btn_dismiss">Dismiss</string>
-    <string name="sweep_clip_interrupted">ExyVolt interrupted Auto-Sweep</string>
+    <string name="sweep_share_subject">ExyVolt · Auto-Sweep log</string>
+    <string name="sweep_interrupted_share_subject">ExyVolt · interrupted Auto-Sweep log</string>
+    <string name="boot_log_share_subject">ExyVolt · boot log</string>
+    <string name="dna_share_subject">ExyVolt · Silicon DNA</string>
+    <string name="dna_log_share_subject">ExyVolt · Silicon DNA log</string>
+    <string name="silicon_share_subject">ExyVolt · Silicon Quality</string>
     <string name="sweep_card_title">AUTO-SWEEP</string>
     <string name="sweep_info_tag">GLES 3.1 ENGINE</string>
     <string name="sweep_info_pointwise">Steps down 6.25 mV at a time on each GPU point until the CLDVFS threshold (or first error), then verifies each point with a 3D load. Anything that fails returns to stock. Takes a few minutes: do not use the device during the test.</string>
@@ -213,7 +221,6 @@
     <string name="sweep_cap_step">%1$d MHz down to -%2$d</string>
     <string name="sweep_btn_forget">Forget</string>
     <string name="sweep_btn_apply_uv">Apply UV</string>
-    <string name="sweep_btn_copy_log">Copy log</string>
     <string name="sweep_btn_view_log">View log</string>
     <string name="sweep_result_title">RESULT · %1$d CLOCKS</string>
     <string name="sweep_result_unit">mV (steps)</string>
@@ -325,16 +332,19 @@
     <string name="power_wait_measuring">Measuring: the model needs two consecutive readings…</string>
     <string name="power_card_title">POWER BY BLOCK</string>
     <string name="power_info_tag">KERNEL MODEL · BATTERY</string>
-    <string name="power_info_body">CPU: uses Samsung\'s Exynos Profiler dynamic model (coefficient × clock × voltage² over busy time). Kernel leakage is excluded because battery calibration shows incremental leakage fits near zero. Calibration locks each CPU cluster and alternates idle vs. load against the battery meter so W reflects true battery cost for that workload. GPU: at the same clock and active time, real draw ranges from ~1 W (light 3D) to ~18 W (heavy shader), so no fixed multiplier works. Under load, CPU + GPU reconciles against battery draw minus the learned idle baseline (screen, modem, RAM). Under light load or while charging, the kernel estimate is shown. Current is W ÷ block voltage.</string>
-    <string name="power_col_block">block</string>
+    <string name="power_info_body">Measures per-block SoC power every ~1 s using hardware-integrated battery energy (MAX77775 coulomb counter QH:QL on Exynos 2600/2400, or window-averaged battery ADC on Exynos 1580/1480) time-aligned to /proc/stat and GPU active residency.\n\nWhile discharging, CPU clusters (Samsung Exynos Profiler dynamic model, calibrated with mixed ARM64 load), GPU (scale-invariant active residency × frequency × voltage²), and non-SoC rest (brightness-compensated display, modem, RAM) are reconciled continuously by minimum-variance energy conservation so CPU + GPU + rest always matches total battery draw without sudden jumps. Rail current estimates discount typical PMIC buck efficiency (~85%). While charging, calibrated model estimates are shown.</string>
+    <string name="power_col_block">block · load</string>
     <string name="power_gpu_battery_tag">%1$s · battery</string>
-    <string name="power_spec_bat_base">Battery · device baseline</string>
+    <string name="power_spec_bat_base">Battery · other (panel, modem, RAM)</string>
     <string name="power_spec_bat_rest">Battery · rest of device</string>
     <string name="power_spec_battery">Battery</string>
-    <string name="power_charging_no_cmp">charging: no comparison</string>
+    <string name="power_charging_no_cmp">charging: model estimate only</string>
+    <string name="power_source_coulomb">coulomb · %1$d ms</string>
+    <string name="power_source_battery">battery · %1$d ms</string>
+    <string name="power_source_charging_est">estimate (charging)</string>
     <string name="power_note_curve">voltage from te_curve (UV active)</string>
     <string name="power_note_cpu_scale">CPU × %1$.2f via battery</string>
-    <string name="power_note_gpu_meas">GPU = battery − base − CPU</string>
+    <string name="power_note_gpu_meas">GPU reconciled via battery</string>
     <string name="power_note_over_uncal">CPU + GPU above battery: uncalibrated model overestimates</string>
     <string name="power_note_over">CPU + GPU above battery in this sample</string>
     <string name="power_cal_done_title">CPU calibrated against battery</string>
@@ -349,7 +359,8 @@
     <string name="power_mini_both_meas">CPU &amp; GPU measured · base %1$s W</string>
     <string name="power_mini_gpu_meas">GPU measured · base %1$s W</string>
     <string name="power_mini_cpu_meas">CPU measured · base %1$s W</string>
-    <string name="power_mini_rest">rest %1$s W</string>
+    <string name="power_mini_coulomb">coulomb · other %1$s W</string>
+    <string name="power_mini_rest">other %1$s W</string>
     <string name="power_mini_footer">battery %1$s W · %2$s</string>
 
     <!-- Silicon Quality & Silicon DNA -->
@@ -391,7 +402,12 @@
     <string name="dna_subtitle">Real power savings of your curve</string>
     <string name="dna_btn_measure">Measure</string>
     <string name="dna_info_tag">METHOD</string>
-    <string name="dna_info_body">Locks the GPU at one clock, runs a 3D workload, and alternates stock and UV across 6 A-B-B-A blocks measured via the battery meter. Result includes a 95% confidence interval. Takes ~3 min: keep device still with screen on.</string>
+    <string name="dna_info_body">Locks the GPU at the chosen clock (or Auto), runs a GPU-bound pure-rasterization 1440p Deferred PBR + soft shadows + 48 dynamic lights + compute + bloom workload (3DMark Wild Life class), and alternates stock and UV across 8 A-B-B-A blocks using fuel-gauge transition-edge integration with a 95% confidence interval. High clocks automatically cool down between blocks if thermal caps trigger. Takes ~3.5 min: keep device still with screen on.</string>
+    <string name="dna_clock_picker_label">TEST CLOCK</string>
+    <string name="dna_clock_auto">Auto</string>
+    <string name="dna_clock_auto_mhz">Auto (%1$d)</string>
+    <string name="dna_clock_preview">%1$d MHz · %2$.1f → %3$.1f mV (−%4$.1f mV)</string>
+    <string name="dna_high_clock_siop_hint">High clock under heavy 3D load heats up fast: disable SIOP in X-Ray to avoid early thermal caps.</string>
     <string name="dna_need_sweep">Run Auto-Sweep first: this test measures the curve calibrated on this device.</string>
     <string name="dna_unplug">Unplug the charger: measurements come from the battery.</string>
     <string name="dna_partial_one">Partial (%1$d block): %2$.0f%3$s mW saved</string>
@@ -409,6 +425,8 @@
     <string name="dna_spec_device_draw">Device draw</string>
     <string name="dna_spec_checked_frames">Checked frames (UV)</string>
     <string name="dna_frames_errors">%1$d wrong of %2$d</string>
+    <string name="dna_frames_guard_only">%1$d ok · guard %2$d×</string>
+    <string name="dna_frames_errors_and_guard">%1$d wrong of %2$d · guard %3$d×</string>
     <string name="dna_frames_clean">%1$d, zero errors</string>
     <string name="dna_pmic_no_drop">PMIC did not show a voltage drop with the curve.</string>
     <string name="dna_expand_details">Measurement details</string>
@@ -420,11 +438,11 @@
     <string name="dna_spec_no_3d">Without 3D load</string>
     <string name="dna_spec_mj_frame">Energy per frame</string>
     <string name="dna_spec_fps">Frames per second</string>
-    <string name="dna_spec_gpu_temp">GPU (start → end)</string>
+    <string name="dna_spec_gpu_temp">Avg GPU temp (stock → curve)</string>
+    <string name="dna_spec_temp_range">Test thermal range</string>
     <string name="dna_spec_blocks">Valid blocks</string>
     <string name="dna_blocks_val">%1$d of %2$d</string>
     <string name="dna_spec_source">Source</string>
-    <string name="dna_btn_export_png">Export PNG</string>
     <string name="dna_saved_to">Saved to: %1$s</string>
 
     <!-- System: Clocks & Governors -->
@@ -608,8 +626,9 @@
     <string name="vm_dna_stopping">Stopping and restoring GPU…</string>
     <string name="vm_dna_cancelled">Cancelled</string>
     <string name="vm_dna_stopped">Silicon DNA stopped; GPU restored.</string>
-    <string name="vm_dna_exported">Card saved to %1$s</string>
     <string name="vm_dna_export_err">Error exporting PNG.</string>
+    <string name="vm_silicon_export_err">Error generating Silicon Quality PNG.</string>
+    <string name="vm_share_err">Failed to prepare file for sharing.</string>
     <string name="vm_err_clocks">Error reading clocks.</string>
     <string name="vm_confirm_static_title">Static governor</string>
     <string name="vm_confirm_static_detail">Samsung test mode: GPU cycles through all frequencies ignoring load, runs hot, and drains battery. Confirm within 15 s or it reverts to %1$s.</string>
@@ -625,9 +644,12 @@
     <string name="dna_card_lbl_voltage">GPU VOLTAGE (STOCK → CURVE)</string>
     <string name="dna_card_lbl_draw">DEVICE DRAW (STOCK → CURVE)</string>
     <string name="dna_card_lbl_mj_frame">ENERGY PER FRAME</string>
-    <string name="dna_card_lbl_temp">GPU TEMPERATURE (START → END)</string>
+    <string name="dna_card_lbl_temp">AVG GPU TEMPERATURE (STOCK → CURVE)</string>
     <string name="dna_card_lbl_method">METHOD</string>
     <string name="dna_card_method_val">%1$d/%2$d A-B-B-A blocks · %3$s</string>
+    <string name="silicon_card_png_header">EXYVOLT · SILICON QUALITY</string>
+    <string name="silicon_card_png_overall">%1$.1f%% below reference · %2$d verified domains</string>
+    <string name="silicon_card_png_no_margin">ASV groups from fuses</string>
 
     <!-- Core Engine, Repository, Validator & Crash Messages -->
     <string name="core_repo_legacy_none">No third-party GPU module is loaded.</string>
@@ -768,8 +790,10 @@
     <string name="core_dna_phase_pmic">Checking PMIC voltage…</string>
     <string name="core_dna_phase_block_uv">Block %1$d/%2$d · UV curve</string>
     <string name="core_dna_phase_block_stock">Block %1$d/%2$d · stock</string>
+    <string name="core_dna_phase_cooling">Cooling GPU before block %1$d/%2$d…</string>
     <string name="core_dna_phase_done">Done</string>
     <string name="core_dna_err_no_drop">The curve does not undervolt any GPU clock level: nothing to measure.</string>
+    <string name="core_dna_err_clock_unavailable">Selected clock (%1$d MHz) is not lowered by the saved curve or is unavailable.</string>
     <string name="core_dna_err_no_neighbor">No neighboring clock level to trigger GPU voltage transition.</string>
     <string name="core_dna_err_3d_stopped">3D workload stopped: %1$s</string>
     <string name="core_dna_err_3d_start_reason">3D workload failed to start: %1$s</string>

@@ -29,10 +29,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -76,6 +78,15 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ExyVoltApp(state: KernelUiState, vm: KernelViewModel) {
     val pal = LocalExyPalette.current
+    val ctx = LocalContext.current
+
+    LaunchedEffect(vm, ctx) {
+        vm.shareEvents.collect { payload ->
+            if (!ShareFiles.launchShareSheet(ctx, payload)) {
+                vm.reportShareFailure()
+            }
+        }
+    }
 
     // Back button: closes Settings, returns to Dashboard from other tabs, or exits on Dashboard.
     BackHandler(enabled = !state.showOnboarding && (state.showSettings || state.tab != MainTab.DASHBOARD)) {
@@ -224,5 +235,5 @@ fun ExyVoltApp(state: KernelUiState, vm: KernelViewModel) {
         )
     }
 
-    state.supportLog?.let { SupportLogDialog(it, vm::dismissSupportLog) }
+    state.supportLog?.let { SupportLogDialog(it, vm::shareSupportLog, vm::dismissSupportLog) }
 }

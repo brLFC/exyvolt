@@ -2,16 +2,21 @@ package com.exyvolt.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,6 +26,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -29,9 +36,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.exyvolt.app.R
+import com.exyvolt.app.core.ChipProfiles
 import com.exyvolt.app.core.DnaMath
 import com.exyvolt.app.core.FvCheck
 import com.exyvolt.app.core.FvTrust
+import com.exyvolt.app.core.SiliconDnaEngine
 import com.exyvolt.app.core.SiliconDnaReport
 import com.exyvolt.app.core.SiliconDnaState
 import com.exyvolt.app.core.SiliconDomain
@@ -153,6 +162,7 @@ internal fun otpCheckLine(d: SiliconDomain): String? {
 @Composable
 internal fun SiliconQualityCard(rep: SiliconReport?, readError: String?, busy: Boolean, hw: Boolean, vm: KernelViewModel) {
     val pal = LocalExyPalette.current
+    val view = LocalView.current
     var showInfo by remember { mutableStateOf(false) }
     var showAnchors by remember { mutableStateOf(false) }
     var showRaw by remember { mutableStateOf(false) }
@@ -290,6 +300,12 @@ internal fun SiliconQualityCard(rep: SiliconReport?, readError: String?, busy: B
                 Text(rep.rawAsv.ifBlank { stringResource(R.string.silicon_raw_empty) }, fontFamily = FontFamily.Monospace, fontSize = 9.5.sp, lineHeight = 12.5.sp, color = pal.inkMuted)
             }
         }
+
+        Spacer(Modifier.height(8.dp))
+        GlassMiniButton(stringResource(R.string.action_share_png), pal.accent, enabled = !busy) {
+            view.hapticConfirm()
+            vm.shareSiliconQualityCard()
+        }
     }
 }
 
@@ -300,18 +316,56 @@ internal fun SiliconQualityCard(rep: SiliconReport?, readError: String?, busy: B
  * charger connected. Receives only the fields it uses so it does not recompose on every telemetry tick.
  */
 @Composable
+private fun DnaClockChip(label: String, active: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val pal = LocalExyPalette.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .defaultMinSize(minHeight = 32.dp)
+            .alpha(if (enabled || active) 1f else 0.45f)
+            .glass(
+                pal,
+                12.dp,
+                fill = if (active) listOf(pal.dryIceTop, pal.dryIceBottom) else null,
+                rim = if (active) Brush.linearGradient(listOf(pal.dryIceRimTop, pal.dryIceRimBottom)) else null
+            )
+            .clickable(enabled = enabled && !active, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            color = if (active) pal.inkPrimary else pal.inkMuted,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 internal fun SiliconDnaCard(
     dna: SiliconDnaState,
     hw: Boolean,
     usable: Boolean,
     charging: Boolean,
+    siopOn: Boolean,
     railsAvailable: Boolean,
     busy: Boolean,
+    clockOptions: List<DnaMath.ClockOption>,
+    selectedKhz: Int?,
     vm: KernelViewModel
 ) {
     val pal = LocalExyPalette.current
     val view = LocalView.current
     var showInfo by remember { mutableStateOf(false) }
+    val recOpt = remember(clockOptions) { clockOptions.firstOrNull { it.recommended } }
+    val validSelectedKhz = remember(clockOptions, selectedKhz) {
+        selectedKhz?.takeIf { k -> clockOptions.any { it.khz == k } }
+    }
+    val activeOpt = remember(clockOptions, validSelectedKhz, recOpt) {
+        validSelectedKhz?.let { k -> clockOptions.firstOrNull { it.khz == k } } ?: recOpt
+    }
     FrostedSurface(modifier = Modifier.fillMaxWidth(), highlighted = dna.running) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -325,7 +379,7 @@ internal fun SiliconDnaCard(
             if (!dna.running) {
                 GlassMiniButton(stringResource(R.string.dna_btn_measure), pal.accent2, enabled = hw && usable && !charging) {
                     view.hapticConfirm()
-                    vm.startSiliconDna()
+                    vm.startSiliconDna(validSelectedKhz)
                 }
             } else {
                 GlassMiniButton(stringResource(R.string.action_stop), pal.danger, onClick = vm::stopSiliconDna)
@@ -337,6 +391,73 @@ internal fun SiliconDnaCard(
             expanded = showInfo,
             onClose = { showInfo = false }
         )
+        if (usable && clockOptions.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    stringResource(R.string.dna_clock_picker_label),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 1.sp,
+                    color = pal.inkMuted
+                )
+                activeOpt?.let { opt ->
+                    Text(
+                        stringResource(
+                            R.string.dna_clock_preview,
+                            opt.mhz,
+                            opt.origUv / 1000.0,
+                            opt.uvUv / 1000.0,
+                            opt.dropMv
+                        ),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        color = pal.accent2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            val chipsEnabled = !dna.running
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item(key = "auto") {
+                    val autoLabel = recOpt?.let { stringResource(R.string.dna_clock_auto_mhz, it.mhz) }
+                        ?: stringResource(R.string.dna_clock_auto)
+                    DnaClockChip(
+                        label = autoLabel,
+                        active = validSelectedKhz == null,
+                        enabled = chipsEnabled
+                    ) {
+                        view.hapticTick()
+                        vm.selectDnaClock(null)
+                    }
+                }
+                items(clockOptions, key = { it.khz }) { opt ->
+                    DnaClockChip(
+                        label = "${opt.mhz} MHz",
+                        active = validSelectedKhz == opt.khz,
+                        enabled = chipsEnabled
+                    ) {
+                        view.hapticTick()
+                        vm.selectDnaClock(opt.khz)
+                    }
+                }
+            }
+            val maxGpuKhz = maxOf(ChipProfiles.current.gpuMaxKhz, clockOptions.maxOf { it.khz })
+            if (!dna.running && siopOn && activeOpt != null && DnaMath.isHighClock(activeOpt.khz, maxGpuKhz)) {
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    stringResource(R.string.dna_high_clock_siop_hint),
+                    fontSize = 10.5.sp,
+                    color = pal.warn
+                )
+            }
+        }
         when {
             dna.running -> Unit
             !usable -> {
@@ -373,6 +494,7 @@ internal fun SiliconDnaCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DnaReportBody(rep: SiliconDnaReport, railsAvailable: Boolean, busy: Boolean, vm: KernelViewModel) {
     val pal = LocalExyPalette.current
@@ -401,8 +523,15 @@ internal fun DnaReportBody(rep: SiliconDnaReport, railsAvailable: Boolean, busy:
     SpecRow(stringResource(R.string.dna_spec_device_draw), "${fmtOrDash(rep.factoryPowerMw / 1000, "%.2f")} → ${fmtOrDash(rep.uvPowerMw / 1000, "%.2f")} W")
     SpecRow(
         stringResource(R.string.dna_spec_checked_frames),
-        if (rep.uvRenderErrors > 0) stringResource(R.string.dna_frames_errors, rep.uvRenderErrors, rep.uvCheckedFrames)
-        else stringResource(R.string.dna_frames_clean, rep.uvCheckedFrames)
+        when {
+            rep.uvRenderErrors > 0 && rep.uvGuardFaults > 0 ->
+                stringResource(R.string.dna_frames_errors_and_guard, rep.uvRenderErrors, rep.uvCheckedFrames, rep.uvGuardFaults)
+            rep.uvGuardFaults > 0 ->
+                stringResource(R.string.dna_frames_guard_only, rep.uvCheckedFrames, rep.uvGuardFaults)
+            rep.uvRenderErrors > 0 ->
+                stringResource(R.string.dna_frames_errors, rep.uvRenderErrors, rep.uvCheckedFrames)
+            else -> stringResource(R.string.dna_frames_clean, rep.uvCheckedFrames)
+        }
     )
     if (rep.railFactoryMv != null && rep.railUvMv != null && rep.railUvMv >= rep.railFactoryMv) {
         Text(stringResource(R.string.dna_pmic_no_drop), fontSize = 11.sp, color = pal.warn)
@@ -423,15 +552,35 @@ internal fun DnaReportBody(rep: SiliconDnaReport, railsAvailable: Boolean, busy:
             rep.idlePowerMw?.let { SpecRow(stringResource(R.string.dna_spec_no_3d), "${"%.2f".format(it / 1000)} W") }
             SpecRow(stringResource(R.string.dna_spec_mj_frame), "${fmtOrDash(rep.factoryMjPerFrame, "%.2f")} → ${fmtOrDash(rep.uvMjPerFrame, "%.2f")} mJ")
             SpecRow(stringResource(R.string.dna_spec_fps), "${fmtOrDash(rep.factoryFps, "%.0f")} → ${fmtOrDash(rep.uvFps, "%.0f")}")
-            SpecRow(stringResource(R.string.dna_spec_gpu_temp), "${rep.gpuTempStartC?.let { "%.1f".format(it) } ?: "—"} → ${rep.gpuTempEndC?.let { "%.1f".format(it) } ?: "—"} °C")
+            SpecRow(stringResource(R.string.dna_spec_gpu_temp), SiliconDnaEngine.formatPairedTemp(rep))
+            val loT = rep.gpuTempMinC ?: rep.gpuTempStartC
+            val hiT = rep.gpuTempPeakC ?: rep.gpuTempEndC
+            if (loT != null && hiT != null) {
+                SpecRow(stringResource(R.string.dna_spec_temp_range), "${"%.1f".format(loT)} – ${"%.1f".format(hiT)} °C")
+            }
             SpecRow(stringResource(R.string.dna_spec_blocks), stringResource(R.string.dna_blocks_val, rep.blocksUsed, rep.blocksTotal))
             SpecRow(stringResource(R.string.dna_spec_source), rep.source.uiLabel())
         }
     }
     Spacer(Modifier.height(8.dp))
-    GlassMiniButton(stringResource(R.string.dna_btn_export_png), pal.accent, enabled = !busy) {
-        view.hapticConfirm()
-        vm.exportSiliconDnaCard()
+    val dnaLogSubject = stringResource(R.string.dna_log_share_subject)
+    val shareLogChooser = stringResource(R.string.share_log_chooser)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        GlassMiniButton(stringResource(R.string.action_share_png), pal.accent, enabled = !busy) {
+            view.hapticConfirm()
+            vm.shareSiliconDnaCard()
+        }
+        if (rep.analysisLog.isNotBlank()) {
+            GlassMiniButton(stringResource(R.string.action_share_log), pal.accent2) {
+                view.hapticTick()
+                vm.shareTextLog(
+                    kind = "silicon-dna",
+                    content = rep.analysisLog,
+                    subject = dnaLogSubject,
+                    chooserTitle = shareLogChooser
+                )
+            }
+        }
     }
     rep.exportedPath?.let { ep ->
         Spacer(Modifier.height(5.dp))

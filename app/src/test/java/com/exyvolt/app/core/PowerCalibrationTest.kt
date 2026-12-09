@@ -154,7 +154,7 @@ class PowerCalibrationTest {
         val out = PowerCalibration.apply(pb, mapOf("G3D" to 0.37))
         // Calibrated: 0.37 * dynamic; current follows. Uncalibrated block stays unchanged.
         assertEquals(1480.0, out.blocks[0].totalMw, 1e-9)
-        assertEquals(1480.0 / 700.0, out.blocks[0].currentA, 1e-9)
+        assertEquals(1480.0 * PowerMath.PMIC_EFFICIENCY / 700.0, out.blocks[0].currentA, 1e-9)
         assertEquals(60.0, out.blocks[1].totalMw, 1e-9)
         assertEquals(setOf("G3D"), out.calibrated)
         assertEquals(1540.0, out.socMw, 1e-9)
@@ -208,5 +208,17 @@ class PowerCalibrationTest {
         assertNull(c.curve)
         assertNull(PowerMath.parseCounters("PS cpu0 1 2 3"))
         assertEquals(1_796_569_455_500_000L, PowerMath.epochToUs("1796569455.5"))
+    }
+
+    @Test
+    fun burstContaminatedCalibrationBlockIsRejected() {
+        // 3 clean blocks (k=1.30) + 1 block with a +2.5 W external burst on A1 (a1 vs a2 asymmetric).
+        val clean = (1..3).flatMap { abba(it, k = 1.30) }
+        val burstBlock = abba(4, k = 1.30).mapIndexed { i, seg ->
+            if (i == 0) seg.copy(batteryMw = seg.batteryMw + 2500.0) else seg
+        }
+        val deltas = PowerCalibration.blockDeltas("CPUCL3", clean + burstBlock)
+        assertEquals(3, deltas.size)
+        assertEquals(1.30, PowerCalibration.factor("CPUCL3", clean + burstBlock)!!.factor, 1e-9)
     }
 }

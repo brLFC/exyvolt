@@ -173,8 +173,8 @@ class KernelRepository(
         return shell.readFile(path)?.trim()?.toDoubleOrNull()?.div(1000.0)
     }
 
-    suspend fun readTelemetry(withPower: Boolean = false): TelemetrySnapshot {
-        val res = shell.exec(TickScripts.telemetry(ChipProfiles.current, withPower))
+    suspend fun readTelemetry(withPower: Boolean = false, fgPath: String? = null): TelemetrySnapshot {
+        val res = shell.exec(TickScripts.telemetry(ChipProfiles.current, withPower, fgPath))
         return parseTelemetry(res.isSuccess, res.stdout)
     }
 
@@ -188,10 +188,16 @@ class KernelRepository(
     /**
      * Full telemetry tick in one root call: telemetry (plus power counters if [withPower]), System
      * tab clocks ([withClocks]), and Diagnostics > Energy battery details ([withBattery]; omits
-     * [BatteryMath.SLOW_KEYS] when [batterySlow] is false).
+     * [BatteryMath.SLOW_KEYS] and CISD JSON dumps when [batterySlow] is false).
      */
-    suspend fun readTick(withPower: Boolean, withClocks: Boolean, withBattery: Boolean, batterySlow: Boolean = true): Tick {
-        val res = shell.exec(TickScripts.tick(ChipProfiles.current, withPower, withClocks, withBattery, batterySlow))
+    suspend fun readTick(
+        withPower: Boolean,
+        withClocks: Boolean,
+        withBattery: Boolean,
+        batterySlow: Boolean = true,
+        fgPath: String? = null
+    ): Tick {
+        val res = shell.exec(TickScripts.tick(ChipProfiles.current, withPower, withClocks, withBattery, batterySlow, fgPath))
         val out = res.stdout
         val telemetry = parseTelemetry(res.isSuccess, TickScripts.head(out))
         if (!telemetry.rootAvailable) return Tick(telemetry, null, null)
@@ -264,7 +270,11 @@ class KernelRepository(
         } else null
 
         val mods = (kv["MODS"] ?: "").split(Regex("\\s+")).filter { it.isNotBlank() }
-        val power = parsePowerCounters(raw, kv, clusters)
+        val batStatus = kv["BAT_ST"] ?: "-"
+        val batDischargingMw = if (batStatus.equals("Discharging", ignoreCase = true) && curRaw != null && volUv != null && volUv > 0L) {
+            abs(BatteryMath.currentMa(curRaw) * volUv.toDouble() / 1_000_000.0)
+        } else null
+        val power = parsePowerCounters(raw, kv, clusters, batDischargingMw)
         val gpuCurveActive = "te_curve" in mods && kv["CURVE_G3D"].orEmpty().contains('-')
 
         return TelemetrySnapshot(
@@ -294,20 +304,40 @@ class KernelRepository(
         )
     }
 
-    /** Parses power model counters from PS/TS/GS/GM/TC lines of the telemetry script. */
-    private fun parsePowerCounters(raw: String, kv: Map<String, String>, clusters: List<ClusterTelemetry>): PowerCounters? {
+    /** Parses power model counters from PS/TS/GS/GM/FG/BA/BL/TC lines of the telemetry script. */
+    private fun parsePowerCounters(
+        raw: String,
+        kv: Map<String, String>,
+        clusters: List<ClusterTelemetry>,
+        batPowerNowMw: Double? = null
+    ): PowerCounters? {
         val curKhz = clusters.mapNotNull { c -> c.curKhz.toIntOrNull()?.let { c.spec.domainName to it } }.toMap() +
             listOfNotNull(kv["GPU_CUR"]?.toIntOrNull()?.let { "G3D" to it })
-        return PowerMath.parseCounters(raw, curKhz)
+        return PowerMath.parseCounters(raw, curKhz, batPowerNowMw)
     }
 
-    // --- Boot OPP reference and power model ---
+    // --- Boot OPP reference, fuel gauge probe, and power model ---
 
     @Volatile
     private var bootVoltCache: Map<String, List<Pair<Int, Int>>>? = null
 
     @Volatile
     private var powerCoeffsCache: List<PowerCoeffs>? = null
+
+    @Volatile
+    private var fgProbeDone: Boolean = false
+
+    @Volatile
+    private var fgProbeCache: FuelGaugeProbe.Info? = null
+
+    /** Cached one-shot MAX77775 fuel-gauge probe (path + DT fg_resistor); null on s2mf301 chips. */
+    internal suspend fun probeFuelGauge(): FuelGaugeProbe.Info? {
+        if (fgProbeDone) return fgProbeCache
+        val info = runSuspendCatching { FuelGaugeProbe.probe(shell) }.getOrNull()
+        fgProbeCache = info
+        fgProbeDone = true
+        return info
+    }
 
     /** OPP directory of each cluster's first CPU -> ACPM/ESCA domain ("cpu0" -> "CPUCL0"). */
     private val oppCpuDirs: Map<String, String> = HardwareSpec.CPU_CLUSTERS.associate { spec ->
@@ -316,8 +346,8 @@ class KernelRepository(
 
     /**
      * Boot-registered OPP voltage tables (debugfs/opp) per domain: immutable stock reference that no
-     * post-boot module can alter. Read once per session; empty if debugfs cannot mount. Mounts
-     * debugfs only when needed and unmounts only if mounted by this call.
+     * post-boot module can alter. Read once per session using shell builtins only (~20 ms vs ~1.4 s
+     * with subshell forks). Mounts debugfs only when needed and unmounts only if mounted by this call.
      */
     suspend fun readBootVoltTables(): Map<String, List<Pair<Int, Int>>> {
         bootVoltCache?.let { return it }
@@ -326,9 +356,18 @@ class KernelRepository(
             D=/sys/kernel/debug; M=0
             [ -d §D/opp ] || { mount -t debugfs debugfs §D 2>/dev/null && M=1; }
             if [ -d §D/opp ]; then
-              for d in $dirs §(cd §D/opp && ls -d *sgpu* *dsufreq* *devfreq_mif *devfreq_int 2>/dev/null); do
+              for d in $dirs; do
                 for o in §D/opp/§d/opp:*; do
-                  [ -e "§o" ] && echo "O §d §{o##*opp:} §(cat §o/supply-0/u_volt_target 2>/dev/null)"
+                  v=; [ -r "§o/supply-0/u_volt_target" ] && read -r v < "§o/supply-0/u_volt_target" 2>/dev/null
+                  [ -n "§v" ] && echo "O §d §{o##*opp:} §v"
+                done
+              done
+              for p in §D/opp/*sgpu* §D/opp/*dsufreq* §D/opp/*devfreq_mif §D/opp/*devfreq_int; do
+                [ -d "§p" ] || continue
+                d=§{p##*/}
+                for o in "§p"/opp:*; do
+                  v=; [ -r "§o/supply-0/u_volt_target" ] && read -r v < "§o/supply-0/u_volt_target" 2>/dev/null
+                  [ -n "§v" ] && echo "O §d §{o##*opp:} §v"
                 done
               done
             fi
@@ -555,6 +594,17 @@ class KernelRepository(
         tmp.delete()
         require(res.isSuccess) { "Falha ao salvar o log: ${res.stderr.ifBlank { "sem root" }}" }
         return dst
+    }
+
+    /**
+     * Best-effort copy of a staged file (e.g. `.png` card) to `/sdcard/Download/ExyVolt/<fileName>`.
+     * Returns the public path on success, or `null` when root or shared storage is unavailable.
+     */
+    suspend fun copyFileToPublicDownloads(src: File, fileName: String = src.name): String? {
+        val dir = "/sdcard/Download/ExyVolt"
+        val dst = "$dir/$fileName"
+        val res = shell.exec("mkdir -p $dir && cp ${RootShell.shellQuote(src.absolutePath)} ${RootShell.shellQuote(dst)} && chmod 644 ${RootShell.shellQuote(dst)}")
+        return dst.takeIf { res.isSuccess }
     }
 
     /**
@@ -833,9 +883,9 @@ class KernelRepository(
     suspend fun setTestCurve(uv: Boolean, spec: String, lockKhz: Int, viaKhz: Int) {
         val toggle = if (uv) {
             coreRequire(spec.matches(stepsParamRe), { CoreText.Res(CoreTextKey.REPO_CURVA_INVALID_PARAM) }) { "Parâmetro de curva inválido." }
-            "lsmod | grep -q '^te_curve ' || insmod ${RootShell.shellQuote(resolveModulePath("te_curve"))} g3d=$spec || exit 3"
+            "if ! grep -q '^te_curve ' /proc/modules; then insmod ${RootShell.shellQuote(resolveModulePath("te_curve"))} g3d=$spec || exit 3; fi"
         } else {
-            "lsmod | grep -q '^te_curve ' && { rmmod te_curve || exit 3; }"
+            "if grep -q '^te_curve ' /proc/modules; then rmmod te_curve || exit 3; fi"
         }
         val r = shell.exec("$toggle\n${relockScript(lockKhz, viaKhz)}")
         coreRequire(

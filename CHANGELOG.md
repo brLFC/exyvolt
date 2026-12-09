@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.0.6-beta] - 2026-12-09
+
+Unified native file sharing, Silicon DNA heavy 3D / clock-picker & multi-SoC parity, and rebuilt Per-Block Power release (`versionCode = 6`).
+
+### Added
+- **Rebuilt Per-Block Power (`PowerModel`, `SocAttribution`, `PowerCalibrationEngine`)**:
+  - **Window-aligned hardware battery energy**: Live telemetry reads MAX77775 `QH:QL` + `VCELL` registers (`fg_data`) inside the same tick on Exynos 2600/2400 (silently auto-calibrating `lsbMah` against `current_avg` + `fg_resistor`) for exact hardware coulomb integration aligned with `/proc/stat` and `gpu_clock_stats`, falling back cleanly to trapezoidal endpoint ADC averaging on `s2mf301` chips (Exynos 1580/1480).
+  - **Sub-second startup & 1.0 s real-time cadence**: Rewrote `readBootVoltTables()` to use shell builtins (~20 ms vs. ~1.4 s), added a 450 ms first-sample bootstrap beat, upgraded active Power views to a 1.0 s tick cadence, deferred 4 KB CISD JSON dumps to the 30 s slow-attribute cycle, and removed sluggish EMA stacking on hardware-integrated coulomb readings.
+  - **Scale-invariant conservation-of-energy MAP solver**: Replaced hardcoded `400/800 mW` raw kernel thresholds (which failed to trigger on Exynos 1480 where DT `power-coefficient` is 21× smaller) with a scale-invariant GPU prior (`gpuNominalMaxMw × active × f/fMax × (V/VMax)²`), live panel backlight-compensated session baseline (`BaseTracker`, eliminating stale cross-session `power_base_mw`), continuous minimum-variance energy conservation (`CPU + GPU + rest == battery` with zero cliff jumps or negative remainders), PMIC buck-efficiency-adjusted rail current (`×0.85`), and inline per-block active load `%`.
+  - **Mixed ARM64 CPU calibration**: Replaced trivial shell no-op loops in `PowerCalibrationEngine` with pinned per-core ARM64 FP64/ALU/cache worker threads (`taskset -p`), proportional per-cluster target clocks across all 4 SoCs, 4 A-B-B-A blocks, transition-edge coulomb regression, and symmetric intra-block burst filtering.
+- **Silicon DNA Clock Picker, Multi-SoC Parity & 3DMark-Class Workload (`Heavy3dBench`)**:
+  - Added an interactive clock selector (`Auto` + every lowered driver GPU clock, including interpolated `fvmap` clocks on Exynos 2400 and Exynos 1580, with proportional `45–82%` safe band and live mV drop preview) backed by `DnaMath.clockOptions` / `resolveLockTarget`.
+  - Replaced both Auto-Sweep Phase 2 validation (`PersistentHeavy3dRunner`, up to +5 step retries with concurrent 250 ms guard watching) and Silicon DNA's render loop with the same full 5-pass GLES 3.1 pure-rasterization **Deferred PBR + Soft Shadows + Compute + Bloom** workload (`Heavy3dBench`, zero ray tracing or ray marching), tier-scaled by `ChipProfile.heavy3dTier` (`2560×1440` + 48 dynamic lights on Xclipse 960/940; `1920×1080` + 32 dynamic lights on Xclipse 540/530 to stay safely below `sgpu` IB/IFPO watchdog latency on 2–4 WGP chips) with 100%-pixel GPU compute FNV-1a verification against stock golden.
+  - Upgraded Silicon DNA precision across all 4 SoCs: transition-edge coulomb regression (`DnaMath.counterTransitions`, eliminating MAX77775 plateau-phase slope bias), 8 A-B-B-A blocks (5 s coulomb / 6 s `s2mf301` sampled) with 12 s warmup and 1.8 s settle, symmetric intra-block external burst filtering (`DnaMath.isBurstContaminated`), per-segment `/proc/stat` CPU activity logging, clean in-flight frame pausing (`pauseRender`) across `te_curve` / DVFS stock↔UV transitions, bounded between-block thermal cooldown (`coolDownBetweenBlocks`), paired A-B-B-A GPU die temperature (`Stock → Curve` with drift-cancelled ΔT + separate test thermal range), explicit pixel-error vs. hardware-guard breakdown, and full per-block `.txt` analysis log sharing.
+- **Native `.txt` Log Sharing via `FileProvider` & Android Sharesheet**:
+  - Registered `androidx.core.content.FileProvider` (`res/xml/file_paths.xml`, `cacheDir/share/` with automatic stale-file pruning) and a unified `ShareFiles` helper attaching `Intent.EXTRA_STREAM` + `ClipData.newRawUri` + `FLAG_GRANT_READ_URI_PERMISSION` for rich Android 14+ Sharesheet previews.
+  - Upgraded **Support Log**, **Auto-Sweep Log** (card and modal), **Interrupted Auto-Sweep Report**, and **Boot Module Log** (`aplicacao.log` in Settings) to share clean, timestamped `.txt` files directly via Android's Sharesheet (`Share log` / `Compartilhar log`).
+- **Silicon Quality PNG Card & Direct PNG Sharing**:
+  - Added `SiliconCardRenderer` to generate localized dry-ice frosted PNG summary cards (`1080×1350+`, auto-expanding for chips with many domains) for **Silicon Quality** (`EXYVOLT · SILICON QUALITY`) showing chip identity, overall reference margin, per-domain ASV group badges and segmented group bars, UV notices, and auxiliary fuse groups.
+  - Upgraded both **Silicon DNA** and **Silicon Quality** (`Share PNG` / `Compartilhar PNG`) to render PNG cards into `FileProvider` storage, save a best-effort copy to `/sdcard/Download/ExyVolt/`, and immediately open Android's Sharesheet with live image thumbnail previews.
+
 ## [0.0.5-beta] - 2026-12-08
 
 GPU Auto-Sweep guard precision hardening and codebase refinement release (`versionCode = 5`).

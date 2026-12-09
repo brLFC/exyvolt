@@ -5,7 +5,7 @@
 Gerenciador de tensão, frequência, governadores e energia/térmico para aparelhos Samsung Exynos com root, desenvolvido em Kotlin e Jetpack Compose.
 
 > [!NOTE]
-> **Estágio Beta (`0.0.5-beta`)**: o ExyVolt interage diretamente com tabelas de tensão DVFS (`fvmap`), políticas térmicas e módulos de kernel Exynos. Leia [SECURITY.md](SECURITY.md) antes de aplicar alterações de tensão ou térmico.
+> **Estágio Beta (`0.0.6-beta`)**: o ExyVolt interage diretamente com tabelas de tensão DVFS (`fvmap`), políticas térmicas e módulos de kernel Exynos. Leia [SECURITY.md](SECURITY.md) antes de aplicar alterações de tensão ou térmico.
 
 ## Aparelhos e SoCs Suportados
 
@@ -28,20 +28,20 @@ O ExyVolt empacota módulos de kernel GKI específicos por SoC Exynos e ramo KMI
   - Toda aplicação de tensão exige **confirmação em 15 segundos** (com reversão automática) e arma o `te_gguard`, uma guarda via kprobe que restaura a tensão de fábrica da GPU *antes* de `amdgpu_device_gpu_recover` rodar.
   - Módulo opcional de boot para KernelSU / Magisk com **proteção anti-bootloop de 10 minutos** (uma falha de boot dentro da janela bloqueia os próximos boots até ser zerada; undervolt manual de CPU nunca é aplicado no boot).
 - **Silicon DNA**:
-  - Mede a economia real da curva gerada pelo Sweep usando 6 blocos alternados A-B-B-A e intervalo de confiança de 95% (t de Student).
-  - Usa o contador de carga de 32 bits do fuel gauge MAX77775 (`QH:QL`) quando disponível, com fallback para a corrente amostrada do driver.
+  - Mede a economia real da curva gerada pelo Sweep no clock escolhido pelo usuário (incluindo clocks interpolados nos Exynos 2400/1580, ou escolha automática proporcional à faixa segura) usando carga 3D de rasterização pura adaptada por tier (Deferred PBR, sombras suaves, luzes dinâmicas clusterizadas, Compute e Bloom — `1440p`/48 luzes nas Xclipse 960/940; `1080p`/32 luzes nas Xclipse 540/530), 8 blocos alternados A-B-B-A com integração por bordas do fuel gauge, filtro simétrico de surtos externos, telemetria de CPU por segmento, resfriamento automático entre blocos em clocks altos, temperatura pareada Fábrica → Curva, intervalo de confiança de 95% (t de Student) e compartilhamento da ficha `.png` + log `.txt` por bloco.
+  - Usa o contador de carga de 32 bits do fuel gauge MAX77775 (`QH:QL`) quando disponível, com fallback para a corrente amostrada do driver (`s2mf301`), e compartilha uma ficha PNG 1080×1350 localizada direto pelo menu de compartilhamento do Android.
 - **Raio-X (Energia e Silício)**:
-  - Consumo dinâmico por bloco com coeficientes do Exynos Profiler, calibração opcional dos clusters de CPU contra a bateria (contador de carga MAX77775 ou corrente + tensão ADC ao vivo no `s2mf301`), compensação de utilização da GPU sem IFPO nos Exynos 2400 e 1480 e atribuição de CPU/GPU fechada com a bateria (`SocAttribution`) em carga alta.
+  - Potência por bloco em tempo real (~1 s) alinhada à energia da bateria integrada em hardware (contador de carga `QH:QL` do MAX77775 nos Exynos 2600/2400, média trapezoidal no ADC nos Exynos 1580/1480), atribuição contínua por conservação de energia invariante à escala do Device Tree (`SocAttribution`) com linha de base viva compensada pelo brilho da tela, utilização de GPU sem IFPO nos Exynos 2400/1480, corrente de trilho corrigida pelo rendimento do PMIC e calibração opcional dos clusters de CPU com carga ARM64 mista.
   - Leitura ao vivo dos trilhos do PMIC (`te_rail`) com tensão atual, limites, compensação térmica e travas cruzadas entre domínios.
   - Detalhes da bateria e histórico vitalício CISD da Samsung.
   - Controle instantâneo de **SIOP** (`ssrm.disable`) com reinício automático do SDHMS e detecção de estado pendente (`SiopSync`), além de **Bypass de Bateria** (Slate Mode).
-  - **Qualidade do Silício** somente leitura (`te_asv`): grupos ASV do kernel, decodificação dos fusíveis OTP nos Exynos 2600 (`asv_s5e9965`), 2400 (`asv_s5e9945`), 1580 (`asv_s5e8855`) e 1480 (`asv_s5e8845`) e conferência cruzada com ECT (`G3_ASVG`, `V*`, `M*`) e tabelas OPP do boot.
+  - **Qualidade do Silício** somente leitura (`te_asv`): grupos ASV do kernel, decodificação dos fusíveis OTP nos Exynos 2600 (`asv_s5e9965`), 2400 (`asv_s5e9945`), 1580 (`asv_s5e8855`) e 1480 (`asv_s5e8845`), conferência cruzada com ECT (`G3_ASVG`, `V*`, `M*`) e tabelas OPP do boot, além de compartilhamento direto de ficha PNG.
 - **Sistema (Clocks e Governadores)**:
   - Sliders de faixa mínima/máxima por domínio de CPU e GPU com persistência por boot (`ClockRequests`) e indicação de teto térmico ou do sistema.
   - Seletor de governador de CPU e sub-governadores da `sgpu` (`conservative`, `interactive`, `profiler`, `static`), mantendo a GPU protegida dentro do `sgpu_governor` (governadores genéricos do devfreq causam kernel panic no driver `sgpu`).
 - **Auto-Adapt e Log de Suporte**:
   - Adapta automaticamente os `.ko` embutidos no armazenamento privado do app (patch ELF64 de `vermagic` e CRCs KMI colhidos dos módulos oficiais do aparelho) e valida carga/descarga no kernel antes de liberar ajustes de hardware.
-  - Exporta log de suporte somente leitura e higienizado para diagnóstico e porte de novos chips Exynos.
+  - Compartilha logs em `.txt` diretamente pelo menu de compartilhamento do Android no Log de Suporte, Auto-Sweep, relatórios de interrupção e log de boot.
 - **Painel Personalizável e Bilíngue**:
   - Interface em vidro fosco com cartões reordenáveis, osciloscópio 8-bit ao vivo (MHz × mV) da curva da GPU e localização completa em **inglês** (fallback padrão) e **português (BR)** seguindo automaticamente o idioma do sistema Android.
 
