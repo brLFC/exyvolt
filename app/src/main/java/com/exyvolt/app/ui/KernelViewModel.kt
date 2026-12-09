@@ -299,7 +299,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
                         showOnboarding = it.showOnboarding || r < t,
                         modulesVerified = it.modulesVerified && r >= t,
                         adaptReport = report ?: it.adaptReport,
-                        adaptSummary = report?.summary() ?: it.adaptSummary
+                        adaptSummary = report?.summaryUi()?.let(::resolve) ?: it.adaptSummary
                     )
                 }
             }
@@ -943,7 +943,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
      * curve: without a Sweep-measured curve for this device, redirects to the Sweep tab.
      */
     fun setUvMode(enabled: Boolean) {
-        val active = _ui.value.telemetry?.activeModules?.contains("te_curve") == true
+        val active = _ui.value.telemetry?.gpuCurveActive == true
         if (enabled == active) return
         if (!enabled) {
             disableGpuMods()

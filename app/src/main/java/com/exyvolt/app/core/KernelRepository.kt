@@ -41,7 +41,9 @@ data class TelemetrySnapshot(
     val batteryPowerW: Double?,
     val batterySlateMode: Boolean,
     /** Counters for per-block power modeling (null without root or if unavailable). */
-    val power: PowerCounters? = null
+    val power: PowerCounters? = null,
+    /** True when live `te_curve` carries active GPU (`g3d=`) undervolt steps. */
+    val gpuCurveActive: Boolean = false
 ) {
     /** Effective GPU clock (devfreq -> /sys/kernel/gpu/gpu_clock -> Idle). */
     val gpuEffectiveMhz: String
@@ -263,6 +265,7 @@ class KernelRepository(
 
         val mods = (kv["MODS"] ?: "").split(Regex("\\s+")).filter { it.isNotBlank() }
         val power = parsePowerCounters(raw, kv, clusters)
+        val gpuCurveActive = "te_curve" in mods && kv["CURVE_G3D"].orEmpty().contains('-')
 
         return TelemetrySnapshot(
             rootAvailable = true,
@@ -286,7 +289,8 @@ class KernelRepository(
             batteryStatus = kv["BAT_ST"] ?: "-",
             batteryPowerW = powerW,
             batterySlateMode = kv["BAT_SLATE"] == "1",
-            power = power
+            power = power,
+            gpuCurveActive = gpuCurveActive
         )
     }
 

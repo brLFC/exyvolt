@@ -40,6 +40,7 @@ data class KernelKmi(
 /** Known Exynos chips by SoC model (ro.soc.model): flagships and chips with bundled module sets. */
 object ExynosChips {
     private val names = mapOf(
+        "s5e8845" to "Exynos 1480",
         "s5e8855" to "Exynos 1580",
         "s5e9925" to "Exynos 2200",
         "s5e9945" to "Exynos 2400",

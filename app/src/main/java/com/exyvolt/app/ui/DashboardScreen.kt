@@ -238,7 +238,7 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
 @Composable
 private fun GpuCurveCard(state: KernelUiState, vm: KernelViewModel, modifier: Modifier) {
     val t = state.telemetry
-    val hasCurve = t?.activeModules?.contains("te_curve") == true
+    val hasCurve = t?.gpuCurveActive == true
     FrostedSurface(modifier = modifier, highlighted = hasCurve) {
         Column(
             modifier = Modifier.fillMaxWidth(),

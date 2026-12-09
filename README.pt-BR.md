@@ -16,6 +16,7 @@ O ExyVolt empacota módulos de kernel GKI específicos por SoC Exynos e ramo KMI
 | **Exynos 2600** | `s5e9965` | `android16-6.12` (KMI 6, 4k) | Xclipse 960 | CLDVFS ponto a ponto + 3D | Tabela de reguladores ESCA | ASV-G3 completo + fusíveis/OPP |
 | **Exynos 2400** | `s5e9945` | `android14-6.1` (KMI 11) | Xclipse 940 | SegmentSweep por clock + 3D | Tensão pedida no ACPM + minlock | ASV completo + ECT `V*`/OPP |
 | **Exynos 1580** | `s5e8855` | `android15-6.6` (KMI 8, 4k) | Xclipse 540 | SegmentSweep por clock + 3D | Tabela de reguladores ESCA | ASV completo (`+modify`) + ECT/OPP |
+| **Exynos 1480** | `s5e8845` | `android14-6.1` (KMI 11) | Xclipse 530 | SegmentSweep por clock + 3D | Tensão pedida (`0x17E0`) + minlock | ASV completo (`+modify`) + ECT `V*`/OPP |
 
 ## Recursos
 
@@ -47,7 +48,7 @@ O ExyVolt empacota módulos de kernel GKI específicos por SoC Exynos e ramo KMI
 
 O ExyVolt utiliza quatro pequenos módulos de kernel GPL-2.0 (`te_asv`, `te_curve`, `te_gguard`, `te_rail`) adaptados a cada família de chip:
 
-- **Exynos 2400 (`s5e9945`, `android14-6.1`)** e **Exynos 1580 (`s5e8855`, `android15-6.6`)**: os fontes completos em C estão em [`kmod/s5e9945/`](kmod/s5e9945/) e [`kmod/s5e8855/`](kmod/s5e8855/), junto com a receita de compilação fora da árvore ([`kmod/build.sh`](kmod/build.sh)) e o extrator de símbolos KMI ([`kmod/kmi_symvers.sh`](kmod/kmi_symvers.sh)).
+- **Exynos 2400 (`s5e9945`, `android14-6.1`)**, **Exynos 1580 (`s5e8855`, `android15-6.6`)** e **Exynos 1480 (`s5e8845`, `android14-6.1`)**: os fontes completos em C estão em [`kmod/s5e9945/`](kmod/s5e9945/), [`kmod/s5e8855/`](kmod/s5e8855/) e [`kmod/s5e8845/`](kmod/s5e8845/), junto com a receita de compilação fora da árvore ([`kmod/build.sh`](kmod/build.sh)) e o extrator de símbolos KMI ([`kmod/kmi_symvers.sh`](kmod/kmi_symvers.sh)).
 - **Exynos 2600 (`s5e9965`, `android16-6.12`)**: atualmente acompanha apenas os binários `.ko` pré-compilados em [`app/src/main/assets/modules/android16-6.12/`](app/src/main/assets/modules/android16-6.12/); a paridade de fontes para `s5e9965` fica como trabalho futuro.
 
 ## Requisitos

@@ -23,6 +23,7 @@ enum class AsvLayout {
     EXYNOS_2600,
     EXYNOS_2400,
     EXYNOS_1580,
+    EXYNOS_1480,
     NONE
 }
 
@@ -218,7 +219,40 @@ object ChipProfiles {
         )
     )
 
-    val ALL: List<ChipProfile> = listOf(EXYNOS_2600, EXYNOS_2400, EXYNOS_1580)
+    /**
+     * Exynos 1480 (A55, GKI android14-6.1 KMI 11). Validated on SM-A556E:
+     * fvmap in ESCA using the 52-byte header layout, G3D 8 (13 levels, ov 0xbc4, 1408 down to
+     * 102 MHz; all 9 driver clocks 450..1300 MHz match indices 1..9 1:1), CPUCL0 2 (15, ov 0xa04),
+     * CPUCL1 3 (18, ov 0xa9c); policies 0/4; power-rail-offset 0x17E0 (7 rails, `acpm_idle_data`
+     * layout); s2mf301 fuel gauge (no `fg_data`, mA `current_now`). All 46 fvmap points matched
+     * ECT and boot OPP cleanly.
+     */
+    val EXYNOS_1480 = ChipProfile(
+        soc = "s5e8845",
+        name = "Exynos 1480",
+        gpuName = "Xclipse 530",
+        gpuDevfreqDir = "/sys/class/devfreq/10e00000.sgpu",
+        gpuLevels = 13,
+        gpuFreqsKhz = listOf(
+            450000, 544000, 648000, 750000, 864000, 960000, 1025000, 1152000, 1300000
+        ),
+        clusters = listOf(
+            CpuClusterSpec("cl0", "CPUCL0", "Little (0-3)", "policy0", "0-3", 15, 0xA04, 2, "LITTLE", "CL0", "Little · CPUCL0"),
+            CpuClusterSpec("cl1", "CPUCL1", "Big (4-7)", "policy4", "4-7", 18, 0xA9C, 3, "BIG", "Big", "Big · CPUCL1")
+        ),
+        gpuTime = GpuTimeSource.DEVFREQ_TIME_IN_STATE,
+        autoSweep = true,
+        autoSweepPointwise = false,
+        asvLayout = AsvLayout.EXYNOS_1480,
+        // Boot OPP (debugfs) from SM-A556E support log; matches fvmap indices 1..9 1:1.
+        referenceG3d = listOf(
+            450 to 531_250, 544 to 550_000, 648 to 562_500, 750 to 581_250, 864 to 612_500,
+            960 to 643_750, 1025 to 662_500, 1152 to 706_250, 1300 to 750_000
+        ),
+        batteryCurrentMa = true
+    )
+
+    val ALL: List<ChipProfile> = listOf(EXYNOS_2600, EXYNOS_2400, EXYNOS_1580, EXYNOS_1480)
 
     fun forSoc(soc: String?): ChipProfile? {
         val s = soc?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null

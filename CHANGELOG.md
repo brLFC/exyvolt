@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.0.4-beta] - 2026-12-08
+
+Full Exynos 1480 (`s5e8845`, Galaxy A55) release (`versionCode = 4`), hardware-validated on `SM-A556E`.
+
+### Added
+- **Full Exynos 1480 (`s5e8845`, Galaxy A55 / `SM-A556E`, `android14-6.1` KMI 11) Support**:
+  - Added out-of-tree GPL-2.0 kernel module sources in `kmod/s5e8845/` (`te_curve`, `te_gguard`, `te_rail`, `te_asv`) and bundled hardware-validated `.ko` binaries in `app/src/main/assets/modules/android14-6.1-s5e8845/` (`11/11` matching CRCs, `46/46` `fvmap` points clean against ECT and boot OPP, `6/6` ASV groups matching OTP, `7/7` PMIC rails at `0x17E0`, `te_gguard` kprobe armed).
+  - Added `ChipProfiles.EXYNOS_1480` (Xclipse 530 `10e00000.sgpu`, 13 `fvmap` levels with 1:1 mapping for all 9 driver clocks 450–1300 MHz, `CPUCL0`/`CPUCL1` `policy0`/`policy4`, `acpm_idle_data` rails at `fvmap + 0x17E0`, IFPO-compensated GPU power, `s2mf301` sampled ADC fallback, mA current unit) and `AsvLayout.EXYNOS_1480` OTP decoding (`asv_s5e8845.h`).
+
+### Fixed
+- **Dashboard GPU UV Toggle Precision**: Split telemetry check (`CURVE_G3D` / `TelemetrySnapshot.gpuCurveActive`) so manual CPU-only curves applied in the Advanced tab never falsely report GPU undervolt as active on the Dashboard.
+
 ## [0.0.3-beta] - 2026-12-08
 
 Full bilingual localization release (`versionCode = 3`), automatically following the Android system locale with English default fallback.

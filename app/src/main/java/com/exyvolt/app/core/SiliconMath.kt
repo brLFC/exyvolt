@@ -221,6 +221,7 @@ object SiliconMath {
      * - 2600 (`asv_s5e9965.h`): direct 4-bit nibbles.
      * - 2400 (`asv_s5e9945.h`): direct 4-bit nibbles across 21 domains.
      * - 1580 (`asv_s5e8855.h`): base group + `*_modify_group` nibble (`asv_get_grp`).
+     * - 1480 (`asv_s5e8845.h`): base group + `*_modify_group` nibble (`CPUCL1` big, `CPUCL0` little).
      */
     fun decodeOtpGroups(words: Map<Int, Long>, layout: AsvLayout = AsvLayout.EXYNOS_2600): Map<String, Int> {
         val out = linkedMapOf<String, Int>()
@@ -281,6 +282,24 @@ object SiliconMath {
                 words[0]?.let { a0 ->
                     out["CPUCL2"] = nibble(a0, 0) + nibble(a2, 0) // bigcpu
                     out["CPUCL1"] = nibble(a0, 1) + nibble(a2, 1) // midcpu
+                    out["CPUCL0"] = nibble(a0, 2) + nibble(a2, 2) // littlecpu
+                    out["G3D"] = nibble(a0, 3) + nibble(a2, 3)
+                    out["MIF"] = nibble(a0, 4) + nibble(a2, 4)
+                    out["INT"] = nibble(a0, 5) + nibble(a2, 5)
+                    out["CAM"] = nibble(a0, 6) + nibble(a2, 6)
+                    out["NPU"] = nibble(a0, 7) + nibble(a2, 7)
+                }
+                words[1]?.let { a1 ->
+                    out["CP_CPU"] = nibble(a1, 0) + nibble(a1, 7)
+                    out["CP"] = nibble(a1, 1) + nibble(a1, 6)
+                    out["DSU"] = nibble(a1, 2) + nibble(a1, 5)
+                    out["INTSCI"] = nibble(a1, 3) + nibble(a1, 4)
+                }
+            }
+            AsvLayout.EXYNOS_1480 -> {
+                val a2 = words[2] ?: 0L
+                words[0]?.let { a0 ->
+                    out["CPUCL1"] = nibble(a0, 0) + nibble(a2, 0) // bigcpu (nibble 1 reserved)
                     out["CPUCL0"] = nibble(a0, 2) + nibble(a2, 2) // littlecpu
                     out["G3D"] = nibble(a0, 3) + nibble(a2, 3)
                     out["MIF"] = nibble(a0, 4) + nibble(a2, 4)

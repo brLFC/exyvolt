@@ -54,7 +54,7 @@ Stop idle Gradle daemons on constrained devices if needed (`gradle --stop`).
    - Never read `power-rail-dbg`, `thermal_status`, `time_in_state_json`, `/sys/kernel/margin/margin`, or `/proc/reset_summary`.
    - Route all root commands through `RootShell` and all privileged file writes through `ProbePolicy.assertWritablePath()`.
 2. **Never load foreign kernel modules**:
-   - Never `insmod` `s5e9945` (Exynos 2400) or `s5e8855` (Exynos 1580) `.ko` binaries on an `s5e9965` (Exynos 2600) device, or vice versa.
+   - Never `insmod` foreign SoC `.ko` binaries across chips (`s5e9965`, `s5e9945`, `s5e8855`, `s5e8845`).
 3. **Protect live user state on-device**:
    - Before installing/restarting the app on a test phone, verify no 15-second confirmation dialog, Auto-Sweep, Silicon DNA, or Power Calibration is active (`te_gguard` idle).
    - Never overwrite user CPU/GPU clock caps or manual CPU undervolts (`te_curve` loaded with `cl0..cl3`). When testing with unlocked clocks, record live limits beforehand and restore those exact values on exit.
@@ -65,10 +65,11 @@ Stop idle Gradle daemons on constrained devices if needed (`gradle --stop`).
 ## 5. Verified Hardware & Architecture Notes
 
 ### Chip Profiles (`core/ChipProfile.kt`)
-All chip-specific paths, cluster topologies, GPU frequencies, current units, and sweep strategies live in `ChipProfile` (`EXYNOS_2600`, `EXYNOS_2400`, `EXYNOS_1580`). Off-device JVM unit tests default to `EXYNOS_2600`.
+All chip-specific paths, cluster topologies, GPU frequencies, current units, and sweep strategies live in `ChipProfile` (`EXYNOS_2600`, `EXYNOS_2400`, `EXYNOS_1580`, `EXYNOS_1480`). Off-device JVM unit tests default to `EXYNOS_2600`.
 - **Exynos 2600 (`s5e9965`, `android16-6.12`)**: GPU `23400000.sgpu` (15 levels, 226–980 MHz), policies `0/3/6/9`, ESCA rails, full ASV-G3 fuse decoding (`asvLayout = EXYNOS_2600`), pointwise CLDVFS Auto-Sweep (`autoSweepPointwise = true`), MAX77775 coulomb counter (`QH:QL` 0x4d/0x4e, LSB = `0.5 * 2 * 5 / 65536` mAh; VCELL `0x09` = `78.125 uV`).
 - **Exynos 2400 (`s5e9945`, `android14-6.1`)**: GPU `22200000.sgpu` (12 fvmap levels, 14 driver clocks 252–1095 MHz), policies `0/4/7/9`, ACPM requested-voltage rails (`acpm_idle_data` at `fvmap + 0x1BE0`), full ASV OTP + ECT `V*`/`M*` decoding (`asvLayout = EXYNOS_2400`), `batteryCurrentMa = true` (`sec_battery` on 6.1 reports mA; values > 20 A auto-scale as uA), `SegmentSweep` per clock, GPU residency from `interface/time_in_state` scaled by `/sys/kernel/gpu/gpu_busy` (fallback `interface/current_utilization`) to bypass IFPO inflation.
 - **Exynos 1580 (`s5e8855`, `android15-6.6`)**: GPU `10e00000.sgpu` (10 fvmap levels, 12 swept driver clocks 450–1300 MHz), policies `0/4/7`, ESCA regulator table (`regulator-offset` at `fvmap + 0x17D4`, 20 requests/rail), full ASV OTP (`base + modify` nibbles, `asvLayout = EXYNOS_1580`) + ECT `V*`/`G3_ASVG`/`M*` decoding, `SegmentSweep` per clock, `s2mf301` fuel gauge has no `fg_data` (both Silicon DNA and Power Calibration fall back to concurrent live ADC `current_now` + `voltage_now` sampling). Note: `sgpu` IB test / IFPO timeouts on 1580 can trigger `dbg_snapshot_expire_watchdog()` directly without calling `amdgpu_device_gpu_recover`, which is why `SweepCrash` tracks breadcrumbs and post-reboot caps.
+- **Exynos 1480 (`s5e8845`, `android14-6.1` KMI 11)**: GPU `10e00000.sgpu` (Xclipse 530, 13 fvmap levels `ov=0xbc4` `1408..102 MHz`, 9 driver clocks `450..1300 MHz` matching indices `1..9` 1:1), policies `0/4` (`CPUCL0` 15 lv `ov=0xa04`, `CPUCL1` 18 lv `ov=0xa9c`), `acpm_idle_data` rails at `fvmap + 0x17E0` (7 rails), full ASV OTP (`base + modify` nibbles, `asvLayout = EXYNOS_1480`) + ECT `V*`/`M*` decoding, `batteryCurrentMa = true`, IFPO-compensated `DEVFREQ_TIME_IN_STATE`, `s2mf301` ADC fallback. Module bundle lives in `assets/modules/android14-6.1-s5e8845/` (hardware-validated on `SM-A556E`).
 
 ### Auto-Adapt (`core/ModuleEngine.kt`, `core/KmiMath.kt`)
 - Patches ELF64 `.ko` copies inside private app storage: `vermagic`, `.modinfo`, and `__versions` CRCs harvested from `/vendor_dlkm` and `/system_dlkm`.

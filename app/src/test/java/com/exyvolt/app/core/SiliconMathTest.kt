@@ -354,6 +354,7 @@ class SiliconMathTest {
         assertEquals("Exynos 2600", SiliconMath.marketingName("S5E9965"))
         assertEquals("Exynos 2400", SiliconMath.marketingName("s5e9945"))
         assertEquals("Exynos 1580", SiliconMath.marketingName("S5E8855"))
+        assertEquals("Exynos 1480", SiliconMath.marketingName("s5e8845"))
         assertEquals("Exynos 2200", SiliconMath.marketingName("s5e9925"))
     }
 

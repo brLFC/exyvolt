@@ -176,6 +176,40 @@ class BundledModulesTest {
     }
 
     @Test
+    fun exynos1480SetIsReleasedAndMatchesTheGkiKmi() {
+        val set = sets.first { it.name == "android14-6.1-s5e8845" }
+        val p = props(set)
+        assertEquals(setOf("s5e8845"), KmiMath.manifestSocs(p))
+        assertEquals(listOf("te_asv", "te_curve", "te_gguard", "te_rail"), modulesOf(set))
+        val info = KmiMath.ModuleSetInfo(set.name, elf(set, "te_asv").vermagic, KmiMath.manifestSocs(p), modulesOf(set), KmiMath.manifestStage(p))
+        // Released after SM-A556E validation log (4/4 modules accepted, 11/11 CRCs, 46/46 fvmap points, 6/6 ASV, 7/7 rails).
+        assertFalse("o conjunto do 1480 saiu da validação", info.validationOnly)
+        assertEquals(null, KmiMath.manifestStage(p))
+
+        for (mod in modulesOf(set)) {
+            val e = elf(set, mod)
+            // Official A55 cfg80211.ko vermagic (SM-A556E support log), exact build.
+            assertEquals("$mod: vermagic", "6.1.162-android14-11 SMP preempt mod_unload modversions aarch64", e.vermagic)
+            // android14-6.1 GKI struct module: bytesize 1088 in android/abi_gki_aarch64.stg.
+            assertEquals("$mod: struct module", 0x440, e.thisModuleSize)
+            assertEquals("$mod: CRC de module_layout", 0xea759d7fL, e.symbols["module_layout"]!! and 0xffffffffL)
+            e.symbols["_printk"]?.let { assertEquals("$mod: CRC de _printk", 0x92997ed8L, it and 0xffffffffL) }
+            listOf("get_fvmap_base", "cal_dfs_set_rate", "cal_dfs_cached_get_rate", "cal_asv_get_grp").forEach { s ->
+                assertTrue("$mod: $s não deveria ter CRC", s !in e.symbols)
+            }
+        }
+        assertTrue("register_kprobe" in elf(set, "te_gguard").symbols)
+        assertTrue("get_fvmap_base" in elf(set, "te_curve").allImports)
+        assertTrue("cal_asv_get_grp" in elf(set, "te_asv").allImports)
+        // 1480 te_rail reads acpm_idle_data at fvmap + 0x17E0 without ioremap.
+        val rail = elf(set, "te_rail")
+        assertTrue("get_fvmap_base" in rail.allImports)
+        assertTrue("te_rail do 1480 não mapeia memória", rail.allImports.none { it.startsWith("ioremap") })
+        // 1480 te_asv only reads groups and the ASV table via SMC: no ioremap on the chip ID block.
+        assertTrue("ioremap_prot" !in elf(set, "te_asv").allImports)
+    }
+
+    @Test
     fun modinfoEntriesAreWellFormed() {
         for (set in sets) for (mod in modulesOf(set)) {
             val entries = modinfoEntries(File(set, "$mod.ko").readBytes())

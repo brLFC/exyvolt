@@ -355,4 +355,27 @@ class SweepPlanTest {
         // Derived index 14 must also respect FLOOR_UV.
         assertTrue(solved[14] >= HardwareSpec.FLOOR_UV)
     }
+
+    @Test
+    fun exynos1480SegmentSweepMapsAllNineDriverClocksOneToOne() {
+        val e1480 = ChipProfiles.EXYNOS_1480
+        // Real 13-level G3D fvmap from SM-A556E validation log (indices 1..9 match driver clocks 1:1).
+        val s1480G3d = FvmapMath.parseTeCurveTable(
+            java.io.File("src/test/resources/e1480/te_curve_table.txt").readText()
+        ).points.filter { it.domain == "G3D" }.sortedBy { it.index }
+        assertEquals(13, s1480G3d.size)
+        val plan = SweepPlan.forChip(e1480, s1480G3d) as SweepPlan.SegmentSweep
+        assertEquals(9, plan.targets.size)
+        // Every driver clock hits a single exact fvmap point (indices 9 down to 1).
+        plan.targets.forEach { t ->
+            assertEquals("clock ${t.mhz} MHz", 1, t.points.size)
+            assertTrue(t.points.single() in 1..9)
+        }
+        val solved = plan.solve(plan.targets.associate { it.khz to 4 })
+        assertEquals(13, solved.size)
+        // Unreachable levels (1408 MHz at idx 0, 336/252/102 MHz at idx 10..12) stay untouched or monotonic.
+        assertEquals(s1480G3d[0].origUv, solved[0])
+        for (i in 0 until 12) assertTrue("non-monotonic at $i", solved[i] >= solved[i + 1])
+        solved.forEach { assertTrue(it >= HardwareSpec.FLOOR_UV) }
+    }
 }

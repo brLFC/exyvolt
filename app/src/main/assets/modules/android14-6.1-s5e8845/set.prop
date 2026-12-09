@@ -1,0 +1,10 @@
+# ExyVolt kernel module bundle for Exynos 1480 (Galaxy A55 / SM-A556E), GKI kernel android14-6.1 (KMI 11).
+# Built for the exact vermagic (6.1.162-android14-11) with KMI CRCs (android/abi_gki_aarch64.stg) in
+# __versions so the kernel verifies each symbol on insmod. Sources and build recipe: kmod/s5e8845 and
+# kmod/build.sh.
+# Validated on SM-A556E via support log: all four modules accepted (11/11 device CRCs identical,
+# struct module 0x440), 46/46 fvmap points matched ECT and boot OPP (ov 0xbc4/0xa04/0xa9c), 6/6 ASV
+# groups matched OTP words, 7/7 rails read at 0x17E0, and te_gguard armed on amdgpu_device_gpu_recover.
+kmi=android14-6.1
+socs=s5e8845
+modules=te_asv,te_curve,te_gguard,te_rail

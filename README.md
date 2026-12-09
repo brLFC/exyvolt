@@ -16,6 +16,7 @@ ExyVolt bundles GKI kernel modules scoped to specific Exynos SoCs and Android GK
 | **Exynos 2600** | `s5e9965` | `android16-6.12` (KMI 6, 4k) | Xclipse 960 | Pointwise CLDVFS + 3D | ESCA regulator table | Full ASV-G3 + fuse/OPP check |
 | **Exynos 2400** | `s5e9945` | `android14-6.1` (KMI 11) | Xclipse 940 | Per-clock SegmentSweep + 3D | ACPM requested voltage + minlock | Full ASV + ECT `V*`/OPP check |
 | **Exynos 1580** | `s5e8855` | `android15-6.6` (KMI 8, 4k) | Xclipse 540 | Per-clock SegmentSweep + 3D | ESCA regulator table | Full ASV (`+modify`) + ECT/OPP check |
+| **Exynos 1480** | `s5e8845` | `android14-6.1` (KMI 11) | Xclipse 530 | Per-clock SegmentSweep + 3D | Requested voltage (`0x17E0`) + minlock | Full ASV (`+modify`) + ECT `V*`/OPP check |
 
 ## Features
 
@@ -47,7 +48,7 @@ ExyVolt bundles GKI kernel modules scoped to specific Exynos SoCs and Android GK
 
 ExyVolt loads four small GPL-2.0 kernel modules (`te_asv`, `te_curve`, `te_gguard`, `te_rail`) tailored to each chip family:
 
-- **Exynos 2400 (`s5e9945`, `android14-6.1`)** and **Exynos 1580 (`s5e8855`, `android15-6.6`)**: Full C sources live in [`kmod/s5e9945/`](kmod/s5e9945/) and [`kmod/s5e8855/`](kmod/s5e8855/), along with the out-of-tree build recipe ([`kmod/build.sh`](kmod/build.sh)) and KMI symbol extractor ([`kmod/kmi_symvers.sh`](kmod/kmi_symvers.sh)).
+- **Exynos 2400 (`s5e9945`, `android14-6.1`)**, **Exynos 1580 (`s5e8855`, `android15-6.6`)**, and **Exynos 1480 (`s5e8845`, `android14-6.1`)**: Full C sources live in [`kmod/s5e9945/`](kmod/s5e9945/), [`kmod/s5e8855/`](kmod/s5e8855/), and [`kmod/s5e8845/`](kmod/s5e8845/), along with the out-of-tree build recipe ([`kmod/build.sh`](kmod/build.sh)) and KMI symbol extractor ([`kmod/kmi_symvers.sh`](kmod/kmi_symvers.sh)).
 - **Exynos 2600 (`s5e9965`, `android16-6.12`)**: Currently ships prebuilt `.ko` binaries in [`app/src/main/assets/modules/android16-6.12/`](app/src/main/assets/modules/android16-6.12/) only; source parity for `s5e9965` is tracked as future work.
 
 ## Requirements

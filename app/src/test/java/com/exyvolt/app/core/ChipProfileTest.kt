@@ -435,6 +435,123 @@ class ChipProfileTest {
         assertTrue("/sys/class/devfreq/10e00000.sgpu/" in a56)
         assertTrue("/sys/devices/system/cpu/cpufreq/policy4/" in a56 && "/sys/devices/system/cpu/cpufreq/policy7/" in a56)
         assertFalse(a56.any { it.contains("22200000") || it.contains("23400000") || it.endsWith("policy9/") })
+        val a55 = ProbePolicy.allowedWritePrefixes(ChipProfiles.EXYNOS_1480)
+        assertTrue("/sys/class/devfreq/10e00000.sgpu/" in a55)
+        assertTrue("/sys/devices/system/cpu/cpufreq/policy0/" in a55 && "/sys/devices/system/cpu/cpufreq/policy4/" in a55)
+        assertFalse(a55.any { it.contains("22200000") || it.contains("23400000") || it.endsWith("policy7/") || it.endsWith("policy9/") })
+    }
+
+    @Test
+    fun exynos1480ProfileMatchesHardwareLogAndDecodesAsvAndRails() {
+        val e1480 = ChipProfiles.EXYNOS_1480
+        assertEquals(e1480, ChipProfiles.forSoc("S5E8845"))
+        assertEquals(listOf("policy0", "policy4"), e1480.policies)
+        assertEquals(13, e1480.gpuLevels)
+        assertEquals(9, e1480.gpuFreqsKhz.size)
+        assertTrue(e1480.batteryCurrentMa)
+        assertEquals(GpuTimeSource.DEVFREQ_TIME_IN_STATE, e1480.gpuTime)
+
+        val a55Table = File("src/test/resources/e1480/te_curve_table.txt").readText()
+        val a55Opp = File("src/test/resources/e1480/boot_opp.txt").readText()
+        val fv = FvmapMath.parseTeCurveTable(a55Table).points
+        assertEquals(46, fv.size)
+        val headers = a55Table.lineSequence()
+            .filter { it.startsWith("H ") }
+            .associate { ln ->
+                val p = ln.split(' ')
+                p[1] to Triple(
+                    p[3].substringAfter('=').toInt(),
+                    p[4].substringAfter('=').toInt(),
+                    p[5].substringAfter("=0x").toInt(16)
+                )
+            }
+        assertEquals(Triple(8, 13, 0xBC4), headers["G3D"])
+        e1480.clusters.forEach { c ->
+            assertEquals(c.domainName, Triple(c.domainId, c.numLevels, c.fvmapOffset), headers[c.domainName])
+        }
+
+        val boot = SiliconMath.parseBootOpp(a55Opp, cpuDirs(e1480))
+        assertEquals(setOf("CPUCL0", "CPUCL1", "G3D", "MIF", "INT"), boot.keys)
+        assertEquals(16, boot["CPUCL0"]?.size)
+        assertEquals(24, boot["CPUCL1"]?.size)
+        assertEquals(9, boot["G3D"]?.size)
+        assertEquals(e1480.referenceG3d.map { it.first * 1000 to it.second }, boot["G3D"])
+        for (dom in listOf("CPUCL0", "CPUCL1", "G3D")) {
+            assertEquals(dom, FvTrust.CLEAN, SiliconMath.checkAgainstBoot(dom, fv, boot[dom]).trust)
+        }
+
+        // Real SM-A556E te_asv output from suporte-s5e8845-20261208-2101.txt.
+        val rawAsv = """
+            te_asv G MIF 5
+            te_asv G INT 5
+            te_asv G CPUCL0 6
+            te_asv G CPUCL1 7
+            te_asv G DSU 7
+            te_asv G G3D 6
+            te_asv A 0x00 ret=0 val=0x55556657
+            te_asv A 0x04 ret=0 val=0x00005755
+            te_asv A 0x08 ret=0 val=0x00000000
+            te_asv A 0x0c ret=0 val=0x00000b83
+        """.trimIndent()
+        val te = SiliconMath.parseTeAsv(rawAsv)
+        val otp = SiliconMath.decodeOtpGroups(te.words, AsvLayout.EXYNOS_1480)
+        assertEquals(7, otp["CPUCL1"])
+        assertEquals(6, otp["CPUCL0"])
+        assertEquals(6, otp["G3D"])
+        assertEquals(5, otp["MIF"])
+        assertEquals(5, otp["INT"])
+        assertEquals(7, otp["DSU"])
+        assertEquals(5, otp["INTSCI"])
+        assertEquals(5, otp["CP_CPU"])
+        assertEquals(5, otp["CP"])
+        assertEquals(5, otp["NPU"])
+        assertEquals(5, otp["CAM"])
+        assertEquals(null, otp["CPUCL2"])
+
+        // Real SM-A556E VG3D / VCPUCL1 / MCPUCL1 ECT rows for ASV table version 3.
+        val a55Ect = """
+            #GROUPS 12
+            #T VG3D
+            3 1300 1025 750 450 887500 781250 706250 637500
+            #T VCPUCL1
+            3 2750 2350 1300 704 1150000 1031250 800000 725000
+            #T MCPUCL1
+            3 0 533 2750 960 533
+        """.trimIndent()
+        val ect = SiliconMath.parseEctExtract(a55Ect, 3, e1480)
+        val rep = SiliconMath.buildReport(emptyMap(), te, ect, fv, emptyMap(), rawAsv, emptyList(), boot, emptyMap(), e1480)
+        assertEquals(3, rep.asvTableVersion)
+        assertEquals(11, rep.asbVersion)
+        assertEquals(6 to 6, rep.groupCheck)
+        assertEquals(2750, rep.domains.first { it.key == "CPUCL1" }.maxMhz)
+        val g3d = rep.domains.first { it.key == "G3D" }
+        assertEquals(4, g3d.measured.size)
+        // G3D at 1300 MHz: stock 750 mV vs VG3D ref 887.5 mV -> +137.5 mV margin!
+        assertEquals(137_500, g3d.anchors.first().marginUv)
+        assertEquals(FvTrust.CLEAN, g3d.check?.trust)
+
+        // Real SM-A556E te_rail output (7 rails at fvmap + 0x17E0, incl. VDD_G3D held by MIF minlock).
+        val rails = RailParser.parse(listOf(
+            "te_rail V VDD_MIF volt=130 id=0 dom=DVFS_MIF own=1",
+            "te_rail V VDD_CAM volt=72 id=35 dom=IDLE_VOLT_ID own=1",
+            "te_rail V VDD_G3D volt=93 id=0 dom=DVFS_MIF own=0",
+            "te_rail V VDD_NPU volt=72 id=35 dom=IDLE_VOLT_ID own=1",
+            "te_rail V VDD_CPUCL1 volt=100 id=27 dom=DVFS_CPUCL1 own=1",
+            "te_rail V VDD_CPUCL0 volt=131 id=24 dom=DVFS_CPUCL0 own=1",
+            "te_rail V VDD_INT volt=118 id=20 dom=DVFS_INTSCI own=1"
+        ))
+        assertEquals(7, rails.size)
+        // When VDD_G3D is held by MIF minlock (own=0), gpuRailMv returns null rather than misreporting.
+        assertNull(RailParser.gpuRailMv(rails))
+        val railsOwnG3d = RailParser.parse(listOf("te_rail V VDD_G3D volt=120 id=28 dom=DVFS_IP_G3D own=1"))
+        assertEquals(750.0, RailParser.gpuRailMv(railsOwnG3d)!!, 0.001)
+
+        // Boot script adapts to 10e00000.sgpu and 13 levels (0..12).
+        val bootSh = BootScript.curvaLigar("/data/adb/modules/exyvolt_gpu", e1480)
+        assertTrue(bootSh.contains("DF=/sys/class/devfreq/10e00000.sgpu"))
+        assertTrue(bootSh.contains("while [ \$i -le 12 ]; do"))
+        assertTrue(bootSh.contains("echo 1300000 > \$DF/max_freq"))
+        ProbePolicy.assertSafeCommand(bootSh)
     }
 
     @Test

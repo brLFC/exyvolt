@@ -546,6 +546,7 @@
     <string name="dom_mid_high_cl1h">Mid Alto · CL1H</string>
     <string name="dom_mid_low_cl1l">Mid Baixo · CL1L</string>
     <string name="dom_mid_cl1">Mid · CL1</string>
+    <string name="dom_big_cl1">Big · CL1</string>
     <string name="cluster_mid_low">Mid Baixo</string>
     <string name="cluster_mid_high">Mid Alto</string>
 

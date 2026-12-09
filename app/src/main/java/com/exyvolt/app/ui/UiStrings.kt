@@ -136,7 +136,11 @@ internal fun siliconDomainUi(key: String, fallback: String): String {
         "CPUCL2" -> if (soc == "s5e9965") R.string.dom_mid_high_cl2 else R.string.dom_prime_cl2
         "CPUCL1H" -> R.string.dom_mid_high_cl1h
         "CPUCL1L" -> R.string.dom_mid_low_cl1l
-        "CPUCL1" -> if (soc == "s5e9965") R.string.dom_mid_low_cl1 else R.string.dom_mid_cl1
+        "CPUCL1" -> when (soc) {
+            "s5e9965" -> R.string.dom_mid_low_cl1
+            "s5e8845" -> R.string.dom_big_cl1
+            else -> R.string.dom_mid_cl1
+        }
         "CPUCL0" -> R.string.dom_little_cl0
         else -> null
     }

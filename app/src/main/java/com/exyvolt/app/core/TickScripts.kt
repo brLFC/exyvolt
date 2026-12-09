@@ -88,6 +88,7 @@ internal object TickScripts {
         val body = """
             u=§USER_ID; [ -n "§u" ] || u=§(id -u 2>/dev/null || echo -1); echo "UID=§u"
             m=; for d in /sys/module/te_*; do [ -d "§d" ] && m="§m§{d##*/} "; done; echo "MODS=§m"
+            rd /sys/module/te_curve/parameters/g3d ''; echo "CURVE_G3D=§v"
             s=0; [ -e ${HardwareSpec.SIOP_DISABLE_FILE} ] && s=1; echo "SIOP=§s"
             rd $df/cur_freq; echo "GPU_CUR=§v"
             rd /sys/kernel/gpu/gpu_clock; echo "GPU_SYSFS=§v"
