@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -240,7 +244,7 @@ internal fun AutoSweepFrostedPane(
                 sw.results.chunked(2).forEach { rowItems ->
                     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         rowItems.forEach { r ->
-                            val failed = r.failedRender || r.status.startsWith("falhou")
+                            val failed = r.failedRender
                             Row(
                                 modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(pal.track).padding(horizontal = 8.dp, vertical = 5.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -266,7 +270,7 @@ internal fun AutoSweepFrostedPane(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     LegendDot(stringResource(R.string.sweep_legend_3d), pal.accent2)
                     LegendDot(stringResource(R.string.sweep_legend_p1), pal.accent)
-                    if (sw.results.any { it.failedRender || it.status.startsWith("falhou") }) LegendDot(stringResource(R.string.sweep_legend_reverted), pal.warn)
+                    if (sw.results.any { it.failedRender }) LegendDot(stringResource(R.string.sweep_legend_reverted), pal.warn)
                 }
             }
         } else {
@@ -283,10 +287,15 @@ internal fun AutoSweepFrostedPane(
         dnaCard()
     }
 
+    val liveModalSub = if (sw.running) {
+        sw.currentPointLabelUi.resolve().ifBlank { stringResource(R.string.sweep_log_modal_subtitle) }
+    } else {
+        stringResource(R.string.sweep_log_modal_subtitle)
+    }
     DryIceMorphOverlay(
         visible = showLogModal,
         title = stringResource(R.string.sweep_log_modal_title),
-        subtitle = stringResource(R.string.sweep_log_modal_subtitle),
+        subtitle = liveModalSub,
         onDismiss = { showLogModal = false },
         actions = {
             GlassMiniButton(stringResource(R.string.sweep_btn_copy_log), pal.accent2) {
@@ -295,14 +304,40 @@ internal fun AutoSweepFrostedPane(
             }
         }
     ) {
-        Column(modifier = Modifier.height(340.dp).verticalScroll(rememberScrollState())) {
-            Text(
-                text = logText,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-                lineHeight = 13.5.sp,
-                color = pal.inkPrimary
-            )
+        val logScroll = rememberScrollState()
+        LaunchedEffect(showLogModal) {
+            if (showLogModal && sw.running) {
+                logScroll.scrollTo(logScroll.maxValue)
+            }
+        }
+        LaunchedEffect(logText.length) {
+            if (showLogModal && sw.running && logScroll.maxValue - logScroll.value < 180) {
+                logScroll.scrollTo(logScroll.maxValue)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 240.dp, max = 460.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0x9905080F))
+                .border(1.dp, pal.rimSoft, RoundedCornerShape(14.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .dryIceFadeEdges()
+                    .verticalScroll(logScroll)
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = logText,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.5.sp,
+                    lineHeight = 13.5.sp,
+                    color = pal.inkPrimary
+                )
+            }
         }
     }
 }

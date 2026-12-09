@@ -6,6 +6,7 @@ import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.opengl.GLES31
+import android.opengl.GLES32
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -29,12 +30,62 @@ data class GpuBenchResult(
 )
 
 /**
- * Self-contained OpenGL ES 3.1 / EGL14 GPU benchmark engine.
+ * Self-contained OpenGL ES 3.1/3.2 + EGL14 GPU benchmark and Silent Data Corruption (SDC) engine.
  *
  * Uses a persistent EGL session ([PersistentComputeRunner]) per frequency to avoid ANGLE/Vulkan
  * context setup jitter and shader recompilation between undervolt steps.
+ *
+ * Sensitivity guarantees:
+ * - Requests robust EGL context access (`EGL_CONTEXT_OPENGL_ROBUST_ACCESS`, with fallback) and
+ *   polls `GLES32.glGetGraphicsResetStatus()` on every sample/frame so silent GPU resets never slip
+ *   past `glGetError()`.
+ * - Compute workload exercises VALU (FP32 FMA + INT32), SFU (`sqrt`), LDS shared SRAM (`shared`
+ *   cross-lane exchange via `barrier()`), and global memory read-modify-write accumulation across
+ *   all chained dispatches (`uPass`), verifying 100% of all 65,536 lanes via 64-bit FNV-1a after
+ *   every single sample.
+ * - 3D render workload hashes 100% of framebuffer pixels (512x512), rejects uniform/blank frames
+ *   (dropped draws), and supports verifying against a stock-voltage golden hash captured beforehand
+ *   so even deterministic frame-0 undervolt artifacts are detected immediately.
  */
 class GpuBenchEngine {
+
+    companion object {
+        private const val EGL_OPENGL_ES3_BIT_KHR = 0x00000040
+        private const val EGL_CONTEXT_OPENGL_ROBUST_ACCESS = 0x31B2
+        private const val FNV64_OFFSET = -3750763034362895579L // 0xcbf29ce484222325
+        private const val FNV64_PRIME = 1099511628211L        // 0x100000001b3
+
+        /** Pure 64-bit FNV-1a hash over an integer array (100% lane/pixel coverage, JVM-testable). */
+        internal fun fnv1a64(values: IntArray, count: Int = values.size): Long {
+            var hash = FNV64_OFFSET
+            for (i in 0 until count) {
+                hash = (hash xor (values[i].toLong() and 0xFFFFFFFFL)) * FNV64_PRIME
+            }
+            return hash
+        }
+
+        /** True when all [count] elements are identical (catches silently dropped draws / blank frames). */
+        internal fun isUniform(values: IntArray, count: Int = values.size): Boolean {
+            if (count <= 1) return true
+            val first = values[0]
+            for (i in 1 until count) {
+                if (values[i] != first) return false
+            }
+            return true
+        }
+    }
+
+    private fun checkGlState(where: String): String? {
+        val reset = GLES32.glGetGraphicsResetStatus()
+        if (reset != GLES32.GL_NO_ERROR) {
+            return "GL context reset 0x${reset.toString(16)} ($where)"
+        }
+        val err = GLES31.glGetError()
+        if (err != GLES31.GL_NO_ERROR) {
+            return "GL error 0x${err.toString(16)} ($where)"
+        }
+        return null
+    }
 
     private class EglSession(val width: Int, val height: Int) {
         val display: EGLDisplay
@@ -52,7 +103,7 @@ class GpuBenchEngine {
             try {
                 val cfgAttribs = intArrayOf(
                     EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-                    EGL14.EGL_RENDERABLE_TYPE, 0x00000040, // EGL_OPENGL_ES3_BIT_KHR
+                    EGL14.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
                     EGL14.EGL_RED_SIZE, 8,
                     EGL14.EGL_GREEN_SIZE, 8,
                     EGL14.EGL_BLUE_SIZE, 8,
@@ -67,11 +118,20 @@ class GpuBenchEngine {
                 }
                 val cfg = configs[0]!!
 
-                val ctxAttribs = intArrayOf(
+                // Prefer robust access so silent GPU resets surface immediately via glGetGraphicsResetStatus().
+                val robustAttribs = intArrayOf(
                     EGL14.EGL_CONTEXT_CLIENT_VERSION, 3,
+                    EGL_CONTEXT_OPENGL_ROBUST_ACCESS, EGL14.EGL_TRUE,
                     EGL14.EGL_NONE
                 )
-                ctx = EGL14.eglCreateContext(display, cfg, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+                ctx = EGL14.eglCreateContext(display, cfg, EGL14.EGL_NO_CONTEXT, robustAttribs, 0)
+                if (ctx == EGL14.EGL_NO_CONTEXT) {
+                    val plainAttribs = intArrayOf(
+                        EGL14.EGL_CONTEXT_CLIENT_VERSION, 3,
+                        EGL14.EGL_NONE
+                    )
+                    ctx = EGL14.eglCreateContext(display, cfg, EGL14.EGL_NO_CONTEXT, plainAttribs, 0)
+                }
                 require(ctx != EGL14.EGL_NO_CONTEXT) { "eglCreateContext ES3 falhou" }
 
                 val surfAttribs = intArrayOf(
@@ -129,29 +189,6 @@ class GpuBenchEngine {
         return prog
     }
 
-    private fun readSsboChecksum(bufBytes: Int): Long? {
-        val sampleBytes = minOf(bufBytes, 4096 * 4)
-        val mapped = GLES31.glMapBufferRange(
-            GLES31.GL_SHADER_STORAGE_BUFFER,
-            0,
-            sampleBytes,
-            GLES31.GL_MAP_READ_BIT
-        ) as? ByteBuffer ?: return null
-        return try {
-            mapped.order(ByteOrder.LITTLE_ENDIAN)
-            var hash = 0x811C9DC5L
-            var p = 0
-            while (p < sampleBytes) {
-                val v = mapped.getInt(p).toLong() and 0xFFFFFFFFL
-                hash = ((hash xor v) * 0x01000193L) and 0xFFFFFFFFL
-                p += 16
-            }
-            hash
-        } finally {
-            GLES31.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)
-        }
-    }
-
     /**
      * Persistent compute runner bound to a single thread so all steps of one target run without
      * recreating the EGL context or recompiling shaders.
@@ -161,24 +198,37 @@ class GpuBenchEngine {
         private var prog: Int = 0
         private var ssbo: Int = 0
         private var uItersLoc: Int = -1
-        private val bufBytes: Int = groups * 64 * 4
+        private var uPassLoc: Int = -1
+        private val totalLanes: Int = groups * 64
+        private val bufBytes: Int = totalLanes * 4
+        private val laneScratch = IntArray(totalLanes)
 
         fun open() {
             if (session != null) return
             val s = EglSession(16, 16)
             session = s
             try {
+                // Multi-unit deterministic compute kernel:
+                // - FP32 FMA + IEEE sqrt (VALU + SFU)
+                // - INT32 xorshift + multiply-add (integer ALU)
+                // - LDS shared SRAM cross-lane exchange under uniform control flow (SRAM bit-flip detector)
+                // - Global SSBO read-modify-write accumulation across uPass (no dispatch can erase prior SDC)
                 val csSrc = """
                     #version 310 es
                     layout(local_size_x = 64) in;
                     layout(std430, binding = 0) buffer OutBuf { uint data[]; };
+                    shared uint sdata[64];
                     uniform int uIters;
+                    uniform int uPass;
                     void main() {
                         uint idx = gl_GlobalInvocationID.x;
-                        float a = float((idx & 255u) + 1u) * 0.00390625;
+                        uint lid = gl_LocalInvocationID.x;
+                        uint passSeed = uint(uPass) * 0x9E3779B9u;
+                        uint prev = (uPass == 0) ? (idx ^ 0xA5A55A5Au) : data[idx];
+                        float a = float(((idx + uint(uPass) * 17u) & 255u) + 1u) * 0.00390625;
                         float b = 1.000123;
                         float c = 0.999871;
-                        uint x = idx * 747796405u + 2891336453u;
+                        uint x = (idx * 747796405u + 2891336453u) ^ passSeed ^ prev;
                         for (int i = 0; i < uIters; i++) {
                             a = a * b + 0.000317;
                             a = a * c + 0.000211;
@@ -186,8 +236,23 @@ class GpuBenchEngine {
                             x ^= x << 13u;
                             x ^= x >> 17u;
                             x ^= x << 5u;
+                            x = x * 1664525u + 1013904223u;
+                            if ((i & 255) == 0) {
+                                a = sqrt(a + 1.0);
+                                sdata[lid] = x ^ floatBitsToUint(a);
+                                memoryBarrierShared();
+                                barrier();
+                                uint peer = sdata[(lid ^ uint((i >> 8) + 1)) & 63u];
+                                x ^= (peer << 7u) | (peer >> 25u);
+                                barrier();
+                            }
                         }
-                        data[idx] = floatBitsToUint(a) ^ x;
+                        uint outVal = floatBitsToUint(a) ^ x;
+                        if (uPass == 0) {
+                            data[idx] = outVal;
+                        } else {
+                            data[idx] = (prev * 0x01000193u) ^ outVal;
+                        }
                     }
                 """.trimIndent()
                 prog = linkProgram(compileShader(GLES31.GL_COMPUTE_SHADER, csSrc))
@@ -199,10 +264,51 @@ class GpuBenchEngine {
                 GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, ssbo)
                 GLES31.glUseProgram(prog)
                 uItersLoc = GLES31.glGetUniformLocation(prog, "uIters")
+                uPassLoc = GLES31.glGetUniformLocation(prog, "uPass")
+                checkGlState("compute open")?.let { error(it) }
             } catch (exc: Throwable) {
                 close()
                 throw exc
             }
+        }
+
+        /** Maps and hashes 100% of all [totalLanes] SSBO uints; returns (hash, error). */
+        private fun readFullSsboChecksum(): Pair<Long?, String?> {
+            val mapped = GLES31.glMapBufferRange(
+                GLES31.GL_SHADER_STORAGE_BUFFER,
+                0,
+                bufBytes,
+                GLES31.GL_MAP_READ_BIT
+            ) as? ByteBuffer
+            if (mapped == null) {
+                return null to (checkGlState("glMapBufferRange") ?: "SSBO readback retornou null")
+            }
+            var hash: Long? = null
+            var uniform = false
+            var unmappedOk = false
+            try {
+                mapped.order(ByteOrder.LITTLE_ENDIAN)
+                mapped.asIntBuffer().get(laneScratch, 0, totalLanes)
+                uniform = isUniform(laneScratch, totalLanes)
+                hash = fnv1a64(laneScratch, totalLanes)
+            } finally {
+                // glUnmapBuffer returns false if buffer contents were corrupted/discarded by the driver.
+                unmappedOk = GLES31.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)
+            }
+            val glErr = checkGlState("ssbo readback")
+            if (glErr != null) return null to glErr
+            if (!unmappedOk) return null to "glUnmapBuffer retornou false (buffer corrompido)"
+            if (uniform) return null to "SSBO uniforme (dispatch ignorado ou corrompido)"
+            return hash to null
+        }
+
+        private fun runDispatchChain(dispatches: Int) {
+            for (p in 0 until dispatches) {
+                GLES31.glUniform1i(uPassLoc, p)
+                GLES31.glDispatchCompute(groups, 1, 1)
+                GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
+            }
+            GLES31.glFinish()
         }
 
         fun measure(
@@ -212,46 +318,61 @@ class GpuBenchEngine {
         ): GpuBenchResult {
             return try {
                 open()
-                // Each dispatch runs 30000 iters (~16 ms at 980 MHz, ~64 ms at 226 MHz: watchdog-safe).
-                // Chain N dispatches per sample (auto-calibrated to ~180 ms/sample) to keep noise < 0.5%.
-                val baseIters = 30000
+                // Each dispatch runs 24000 iters (~15-20 ms at top clock, ~60-70 ms at lowest: watchdog-safe).
+                // Chain N dispatches per sample (auto-calibrated to ~180 ms/sample) to keep timing noise < 0.5%.
+                val baseIters = 24000
                 GLES31.glUniform1i(uItersLoc, baseIters)
                 var dispatches = if (fixedIters > 0) fixedIters else 1
                 if (fixedIters <= 0) {
+                    GLES31.glUniform1i(uPassLoc, 0)
                     GLES31.glDispatchCompute(groups, 1, 1)
                     GLES31.glFinish()
+                    checkGlState("calibrate warmup")?.let {
+                        return GpuBenchResult(false, 0, 0, 0.0, error = it)
+                    }
                     val t0 = System.nanoTime()
                     GLES31.glDispatchCompute(groups, 1, 1)
                     GLES31.glFinish()
                     val probeMs = ((System.nanoTime() - t0) / 1e6).coerceAtLeast(1.0)
+                    checkGlState("calibrate probe")?.let {
+                        return GpuBenchResult(false, 0, 0, 0.0, error = it)
+                    }
                     dispatches = (180.0 / probeMs).toInt().coerceIn(2, 12)
                 }
 
                 // 2 warmup dispatches to stabilize the pipeline and wake the GPU from IFPO.
-                repeat(2) {
+                repeat(2) { w ->
+                    GLES31.glUniform1i(uPassLoc, w)
                     GLES31.glDispatchCompute(groups, 1, 1)
                     GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
                 }
                 GLES31.glFinish()
-
-                val timesNs = LongArray(samples)
-                for (i in 0 until samples) {
-                    val t0 = System.nanoTime()
-                    repeat(dispatches) {
-                        GLES31.glDispatchCompute(groups, 1, 1)
-                        GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
-                    }
-                    GLES31.glFinish()
-                    timesNs[i] = System.nanoTime() - t0
-                    val err = GLES31.glGetError()
-                    if (err != GLES31.GL_NO_ERROR) {
-                        return GpuBenchResult(false, i, 0, 0.0, error = "GL error 0x${err.toString(16)}")
-                    }
+                checkGlState("compute warmup")?.let {
+                    return GpuBenchResult(false, 0, 0, 0.0, error = it)
                 }
 
-                val hash = readSsboChecksum(bufBytes)
-                val refGolden = expectedGolden ?: hash
-                val divergences = if (refGolden != null && hash != null && hash != refGolden) 1 else 0
+                val timesNs = LongArray(samples)
+                var refGolden = expectedGolden
+                var divergences = 0
+                for (i in 0 until samples) {
+                    val t0 = System.nanoTime()
+                    runDispatchChain(dispatches)
+                    timesNs[i] = System.nanoTime() - t0
+
+                    checkGlState("compute sample $i")?.let {
+                        return GpuBenchResult(false, i, divergences, 0.0, error = it)
+                    }
+                    // Verify 100% of all 65,536 lanes after EVERY sample (outside the timed interval).
+                    val (hash, readErr) = readFullSsboChecksum()
+                    if (readErr != null || hash == null) {
+                        return GpuBenchResult(false, i, divergences, 0.0, error = readErr ?: "SSBO readback falhou")
+                    }
+                    if (refGolden == null) {
+                        refGolden = hash
+                    } else if (hash != refGolden) {
+                        divergences++
+                    }
+                }
 
                 val sorted = timesNs.sorted()
                 val minNs = sorted.first().coerceAtLeast(1L)
@@ -260,7 +381,7 @@ class GpuBenchEngine {
                 val spreadPct = ((maxNs - minNs).toDouble() / minNs.toDouble()) * 100.0
 
                 GpuBenchResult(
-                    ok = divergences == 0,
+                    ok = divergences == 0 && refGolden != null,
                     frames = samples,
                     divergences = divergences,
                     ratePerSec = 1e9 / minNs.toDouble(),
@@ -289,13 +410,16 @@ class GpuBenchEngine {
 
     /**
      * Deterministic 3D scene (60k triangles, mipmapped texture, depth test, alpha blending).
-     * Identical frames yield the same checksum; any mismatch indicates a GPU computation error.
+     * Identical frames yield the exact same 64-bit FNV-1a checksum across 100% of pixels;
+     * any mismatch or uniform framebuffer indicates a GPU computation or rendering error.
      * Must be created, drawn, and closed on the same EGL thread.
      */
     private inner class Render3dScene(val size: Int, private val triangles: Int) {
         private val prog: Int
         private val texId = IntArray(1)
-        private val readBuf = ByteBuffer.allocateDirect(size * size * 4).order(ByteOrder.LITTLE_ENDIAN)
+        private val pixelCount = size * size
+        private val readBuf = ByteBuffer.allocateDirect(pixelCount * 4).order(ByteOrder.LITTLE_ENDIAN)
+        private val pixelScratch = IntArray(pixelCount)
 
         init {
             val vsSrc = """
@@ -362,30 +486,31 @@ class GpuBenchEngine {
             GLES31.glUseProgram(prog)
             GLES31.glUniform1i(GLES31.glGetUniformLocation(prog, "uTotal"), triangles)
             GLES31.glUniform1i(GLES31.glGetUniformLocation(prog, "uTex"), 0)
+            checkGlState("render3d init")?.let { error(it) }
         }
 
-        /** Renders one frame ([passes] draws of the scene) and waits for GPU completion; returns glGetError. */
-        fun drawFrame(passes: Int = 1): Int {
+        /** Renders one frame ([passes] draws of the scene) and waits for GPU completion; returns error string or null. */
+        fun drawFrame(passes: Int = 1): String? {
             GLES31.glClearColor(0.05f, 0.07f, 0.10f, 1.0f)
             GLES31.glClear(GLES31.GL_COLOR_BUFFER_BIT or GLES31.GL_DEPTH_BUFFER_BIT)
             repeat(passes) { GLES31.glDrawArrays(GLES31.GL_TRIANGLES, 0, triangles * 3) }
             GLES31.glFinish()
-            return GLES31.glGetError()
+            return checkGlState("drawFrame")
         }
 
-        /** FNV-1a checksum of the current framebuffer (sampled 1 every 16 pixels). */
-        fun hashFrame(): Long {
+        /**
+         * 64-bit FNV-1a checksum across 100% of pixels in the current framebuffer.
+         * Returns `(hash, error)` and rejects GL errors, context resets, or uniform/blank frames.
+         */
+        fun hashFrame(): Pair<Long?, String?> {
             readBuf.clear()
             GLES31.glReadPixels(0, 0, size, size, GLES31.GL_RGBA, GLES31.GL_UNSIGNED_BYTE, readBuf)
-            var hash = 0x811C9DC5L
-            var p = 0
-            val limit = size * size * 4
-            while (p < limit) {
-                val v = readBuf.getInt(p).toLong() and 0xFFFFFFFFL
-                hash = ((hash xor v) * 0x01000193L) and 0xFFFFFFFFL
-                p += 64
+            checkGlState("glReadPixels")?.let { return null to it }
+            readBuf.asIntBuffer().get(pixelScratch, 0, pixelCount)
+            if (isUniform(pixelScratch, pixelCount)) {
+                return null to "framebuffer uniforme (desenho 3D ignorado ou corrompido)"
             }
-            return hash
+            return fnv1a64(pixelScratch, pixelCount) to null
         }
 
         fun close() {
@@ -395,11 +520,11 @@ class GpuBenchEngine {
     }
 
     /**
-     * Full 3D rendering validation (60,000 triangles + mipmapped texture + depth test + alpha
-     * blending + per-frame FNV-1a checksum via glReadPixels).
+     * Captures a verified stock-voltage 3D golden hash by rendering 2 consecutive identical frames.
+     * Passing this hash to [runRender3dBench] ensures even deterministic frame-0 undervolt artifacts
+     * are detected in Phase 2.
      */
-    suspend fun runRender3dBench(
-        durationMs: Long = 5000L,
+    suspend fun captureRender3dGolden(
         triangles: Int = 60_000
     ): GpuBenchResult = withContext(Dispatchers.Default) {
         var session: EglSession? = null
@@ -410,17 +535,66 @@ class GpuBenchEngine {
             scene = Render3dScene(size, triangles)
 
             var golden: Long? = null
+            var divergences = 0
+            for (f in 0 until 2) {
+                if (!coroutineContext.isActive) break
+                scene.drawFrame()?.let { err ->
+                    return@withContext GpuBenchResult(false, f, divergences, 0.0, error = err)
+                }
+                val (hash, hashErr) = scene.hashFrame()
+                if (hashErr != null || hash == null) {
+                    return@withContext GpuBenchResult(false, f, divergences, 0.0, error = hashErr ?: "Falha hash 3D")
+                }
+                if (golden == null) golden = hash else if (golden != hash) divergences++
+            }
+            GpuBenchResult(
+                ok = golden != null && divergences == 0,
+                frames = 2,
+                divergences = divergences,
+                ratePerSec = 0.0,
+                goldenHash = golden,
+                error = if (divergences > 0) "golden 3D não determinístico em fábrica" else null
+            )
+        } catch (exc: Throwable) {
+            if (exc is CancellationException) throw exc
+            GpuBenchResult(false, 0, 0, 0.0, error = exc.message ?: "Erro ao capturar golden 3D")
+        } finally {
+            runCatching { scene?.close() }
+            runCatching { session?.close() }
+        }
+    }
+
+    /**
+     * Full 3D rendering validation (60,000 triangles + mipmapped texture + depth test + alpha
+     * blending + full-framebuffer 64-bit FNV-1a checksum per frame via glReadPixels).
+     * When [expectedGolden] is supplied, frame 0 itself is verified against stock voltage output.
+     */
+    suspend fun runRender3dBench(
+        durationMs: Long = 5000L,
+        triangles: Int = 60_000,
+        expectedGolden: Long? = null
+    ): GpuBenchResult = withContext(Dispatchers.Default) {
+        var session: EglSession? = null
+        var scene: Render3dScene? = null
+        try {
+            val size = 512
+            session = EglSession(size, size)
+            scene = Render3dScene(size, triangles)
+
+            var golden: Long? = expectedGolden
             var frames = 0
             var divergences = 0
             val startNs = System.nanoTime()
             val deadlineNs = startNs + durationMs * 1_000_000L
 
             while (System.nanoTime() < deadlineNs && coroutineContext.isActive) {
-                val err = scene.drawFrame()
-                if (err != GLES31.GL_NO_ERROR) {
-                    return@withContext GpuBenchResult(false, frames, divergences, 0.0, error = "GL render error 0x${err.toString(16)}")
+                scene.drawFrame()?.let { err ->
+                    return@withContext GpuBenchResult(false, frames, divergences, 0.0, error = err)
                 }
-                val hash = scene.hashFrame()
+                val (hash, hashErr) = scene.hashFrame()
+                if (hashErr != null || hash == null) {
+                    return@withContext GpuBenchResult(false, frames, divergences, 0.0, error = hashErr ?: "Falha hash 3D")
+                }
                 if (golden == null) golden = hash else if (golden != hash) divergences++
                 frames++
             }
@@ -430,7 +604,8 @@ class GpuBenchEngine {
                 ok = frames > 0 && divergences == 0,
                 frames = frames,
                 divergences = divergences,
-                ratePerSec = frames / elapsedSec
+                ratePerSec = frames / elapsedSec,
+                goldenHash = golden
             )
         } catch (exc: Throwable) {
             if (exc is CancellationException) throw exc
@@ -455,8 +630,8 @@ class GpuBenchEngine {
 
     /**
      * Continuous 3D workload until coroutine cancellation: each frame draws the scene [passes] times
-     * and checks the FNV-1a checksum every [checkEvery] frames. Never suspends inside the loop so it
-     * stays pinned to one thread (required by the EGL context).
+     * and checks the full-framebuffer 64-bit FNV-1a checksum every [checkEvery] frames. Never
+     * suspends inside the loop so it stays pinned to one thread (required by the EGL context).
      */
     suspend fun runRender3dLoad(
         counters: RenderLoadCounters,
@@ -478,15 +653,19 @@ class GpuBenchEngine {
                     Thread.sleep(5)
                     continue
                 }
-                val err = scene.drawFrame(passes)
-                if (err != GLES31.GL_NO_ERROR) {
-                    counters.error = "GL render error 0x${err.toString(16)}"
+                val drawErr = scene.drawFrame(passes)
+                if (drawErr != null) {
+                    counters.error = drawErr
                     break
                 }
                 n++
                 counters.frames.incrementAndGet()
                 if (n % checkEvery == 0L) {
-                    val hash = scene.hashFrame()
+                    val (hash, hashErr) = scene.hashFrame()
+                    if (hashErr != null || hash == null) {
+                        counters.error = hashErr ?: "Falha hash 3D"
+                        break
+                    }
                     counters.checkedFrames.incrementAndGet()
                     if (golden == null) golden = hash else if (hash != golden) counters.divergences.incrementAndGet()
                 }

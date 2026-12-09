@@ -49,6 +49,7 @@ class RootSessionTest {
     fun timeoutClosesTheSession() = withSession { s ->
         val res = s.run("sleep 5", 300)!!
         assertEquals(124, res.exitCode)
+        assertEquals(CoreText.Res(CoreTextKey.SHELL_TIMEOUT, 0L), res.stderrUi)
         assertFalse(s.alive)
     }
 

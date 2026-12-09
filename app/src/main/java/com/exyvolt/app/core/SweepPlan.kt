@@ -74,6 +74,13 @@ sealed class SweepPlan(
                 out[idx] = (g3d[idx].origUv - drop * HardwareSpec.STEP_UV).coerceAtLeast(HardwareSpec.FLOOR_UV)
             }
             derived.forEach { (i, from) -> out[i] = minOf(g3d[i].origUv, out[from]).coerceAtLeast(HardwareSpec.FLOOR_UV) }
+            // Bottom-up pass: higher clocks never drop below lower clocks where stock was descending
+            // (matches SegmentSweep and prevents V/F inversions across interpolated intermediate clocks).
+            for (i in levels - 2 downTo 0) {
+                if (g3d[i].origUv >= g3d[i + 1].origUv && out[i] < out[i + 1]) {
+                    out[i] = out[i + 1]
+                }
+            }
             return out
         }
     }
@@ -107,6 +114,13 @@ sealed class SweepPlan(
     companion object {
         /** Max UV steps probed per clock in Phase 1. */
         const val MAX_SWEEP_STEPS = 12
+
+        /** Safety steps backed off when CLDVFS did not stop a clock before the limit or fault cliff. */
+        const val NON_CLDVFS_MARGIN = 2
+
+        /** Effective Phase 1 margin: 0 only when CLDVFS actually engaged, otherwise at least [NON_CLDVFS_MARGIN]. */
+        fun effectiveMargin(target: SweepTarget, stoppedByCldvfs: Boolean): Int =
+            if (target.margin == 0 && !stoppedByCldvfs) NON_CLDVFS_MARGIN else target.margin
 
         /** G3D indices probed on 2600. Derived points: 10..12 from 461 MHz (9), 14 from 226 MHz (13). */
         val POINT_SWEEP_INDICES = listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 13)

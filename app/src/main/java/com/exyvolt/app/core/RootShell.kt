@@ -319,7 +319,12 @@ internal class RootSession private constructor(private val process: Process) {
                 if (left <= 0) {
                     val partial = clean(bufs[0].toString())
                     close()
-                    return ShellResult(124, partial, RootSessions.timeoutMessage(timeoutMs))
+                    return ShellResult(
+                        124,
+                        partial,
+                        RootSessions.timeoutMessage(timeoutMs),
+                        RootSessions.timeoutText(timeoutMs)
+                    )
                 }
                 lock.wait(left)
             }

@@ -357,6 +357,30 @@ class SweepPlanTest {
     }
 
     @Test
+    fun pointSweepEnforcesMonotonicityAndNonCldvfsMargin() {
+        val plan = SweepPlan.forChip(e2600, s26G3d) as SweepPlan.PointSweep
+        val t653 = plan.targets.first { it.khz == 653_000 }
+        // 653 MHz has margin=0 when CLDVFS actually stops it, but falls back to 2 steps if CLDVFS never engaged.
+        assertEquals(0, SweepPlan.effectiveMargin(t653, stoppedByCldvfs = true))
+        assertEquals(2, SweepPlan.effectiveMargin(t653, stoppedByCldvfs = false))
+        val t461 = plan.targets.first { it.khz == 461_000 }
+        assertEquals(2, SweepPlan.effectiveMargin(t461, stoppedByCldvfs = false))
+
+        // Reproduces live Exynos 2600 case: 653 MHz (-10 -> 550 mV on 612.5 mV stock) dropping below
+        // 605 MHz (-4 -> 581.25 mV) must be clamped up to 581.25 mV so V/F never inverts.
+        val limits = mapOf(
+            980_000 to 7, 903_000 to 6, 874_000 to 6, 797_000 to 4, 730_000 to 4,
+            653_000 to 10, 605_000 to 4, 557_000 to 6, 509_000 to 6, 461_000 to 6, 226_000 to 4
+        )
+        val solved = plan.solve(limits)
+        for (i in 0 until solved.size - 1) {
+            assertTrue("non-monotonic at $i: ${solved[i]} < ${solved[i + 1]}", solved[i] >= solved[i + 1])
+        }
+        assertEquals(581_250, solved[6]) // 605 MHz
+        assertEquals(581_250, solved[5]) // 653 MHz clamped to >= 605 MHz
+    }
+
+    @Test
     fun exynos1480SegmentSweepMapsAllNineDriverClocksOneToOne() {
         val e1480 = ChipProfiles.EXYNOS_1480
         // Real 13-level G3D fvmap from SM-A556E validation log (indices 1..9 match driver clocks 1:1).

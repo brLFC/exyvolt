@@ -5,7 +5,7 @@
 Gerenciador de tensão, frequência, governadores e energia/térmico para aparelhos Samsung Exynos com root, desenvolvido em Kotlin e Jetpack Compose.
 
 > [!NOTE]
-> **Estágio Beta (`0.0.3-beta`)**: o ExyVolt interage diretamente com tabelas de tensão DVFS (`fvmap`), políticas térmicas e módulos de kernel Exynos. Leia [SECURITY.md](SECURITY.md) antes de aplicar alterações de tensão ou térmico.
+> **Estágio Beta (`0.0.5-beta`)**: o ExyVolt interage diretamente com tabelas de tensão DVFS (`fvmap`), políticas térmicas e módulos de kernel Exynos. Leia [SECURITY.md](SECURITY.md) antes de aplicar alterações de tensão ou térmico.
 
 ## Aparelhos e SoCs Suportados
 
@@ -21,7 +21,8 @@ O ExyVolt empacota módulos de kernel GKI específicos por SoC Exynos e ramo KMI
 ## Recursos
 
 - **Auto-Sweep e Undervolt de GPU**:
-  - Mede cada clock da GPU em passos de 6,25 mV até a parede de vazão do CLDVFS ou o primeiro erro (`PointSweep` no Exynos 2600; `SegmentSweep` interpolado nos Exynos 2400 e 1580), seguido de validação 3D completa em GLES 3.1.
+  - Mede cada clock da GPU em passos de 6,25 mV até a parede de vazão do CLDVFS ou o primeiro erro (`PointSweep` no Exynos 2600; `SegmentSweep` interpolado nos Exynos 2400, 1580 e 1480), com kernel compute VALU/SFU/LDS cobrindo 100% das lanes e checksum 64-bit por amostra, seguido de validação 3D de 100% do framebuffer comparada a uma referência de fábrica.
+  - Guardas multicamada verificam residência real por clock (`gpu_clock_stats` / `time_in_state`), teto térmico TMU e SIOP, integridade da `fvmap` ao vivo em SRAM, disparos do `te_gguard`, contadores somente leitura `gpu_info`, falhas `sgpu` incrementais no `dmesg` e `GLES32.glGetGraphicsResetStatus()`.
   - Sem curvas prontas embutidas: toda curva é medida no próprio aparelho e vinculada por impressão digital à tabela `fvmap` de fábrica.
   - `GuardTimeline` atribui travamentos atrasados do timeout da `sgpu` ao passo correto; `SweepCrash` detecta reinícios ou encerramentos no meio da varredura, coleta diagnósticos pós-boot (`reset_reason`, `boot_reset`, `last_kmsg`) e grava limites por clock para as próximas execuções.
   - Toda aplicação de tensão exige **confirmação em 15 segundos** (com reversão automática) e arma o `te_gguard`, uma guarda via kprobe que restaura a tensão de fábrica da GPU *antes* de `amdgpu_device_gpu_recover` rodar.
@@ -30,11 +31,11 @@ O ExyVolt empacota módulos de kernel GKI específicos por SoC Exynos e ramo KMI
   - Mede a economia real da curva gerada pelo Sweep usando 6 blocos alternados A-B-B-A e intervalo de confiança de 95% (t de Student).
   - Usa o contador de carga de 32 bits do fuel gauge MAX77775 (`QH:QL`) quando disponível, com fallback para a corrente amostrada do driver.
 - **Raio-X (Energia e Silício)**:
-  - Consumo dinâmico por bloco com coeficientes do Exynos Profiler, calibração opcional dos clusters de CPU contra a bateria (contador de carga MAX77775 ou corrente + tensão ADC ao vivo no `s2mf301`), compensação de utilização da GPU sem IFPO no Exynos 2400 e atribuição de CPU/GPU fechada com a bateria (`SocAttribution`) em carga alta.
+  - Consumo dinâmico por bloco com coeficientes do Exynos Profiler, calibração opcional dos clusters de CPU contra a bateria (contador de carga MAX77775 ou corrente + tensão ADC ao vivo no `s2mf301`), compensação de utilização da GPU sem IFPO nos Exynos 2400 e 1480 e atribuição de CPU/GPU fechada com a bateria (`SocAttribution`) em carga alta.
   - Leitura ao vivo dos trilhos do PMIC (`te_rail`) com tensão atual, limites, compensação térmica e travas cruzadas entre domínios.
   - Detalhes da bateria e histórico vitalício CISD da Samsung.
   - Controle instantâneo de **SIOP** (`ssrm.disable`) com reinício automático do SDHMS e detecção de estado pendente (`SiopSync`), além de **Bypass de Bateria** (Slate Mode).
-  - **Qualidade do Silício** somente leitura (`te_asv`): grupos ASV do kernel, decodificação dos fusíveis OTP nos Exynos 2600 (`asv_s5e9965`), 2400 (`asv_s5e9945`) e 1580 (`asv_s5e8855`) e conferência cruzada com ECT (`G3_ASVG`, `V*`, `M*`) e tabelas OPP do boot.
+  - **Qualidade do Silício** somente leitura (`te_asv`): grupos ASV do kernel, decodificação dos fusíveis OTP nos Exynos 2600 (`asv_s5e9965`), 2400 (`asv_s5e9945`), 1580 (`asv_s5e8855`) e 1480 (`asv_s5e8845`) e conferência cruzada com ECT (`G3_ASVG`, `V*`, `M*`) e tabelas OPP do boot.
 - **Sistema (Clocks e Governadores)**:
   - Sliders de faixa mínima/máxima por domínio de CPU e GPU com persistência por boot (`ClockRequests`) e indicação de teto térmico ou do sistema.
   - Seletor de governador de CPU e sub-governadores da `sgpu` (`conservative`, `interactive`, `profiler`, `static`), mantendo a GPU protegida dentro do `sgpu_governor` (governadores genéricos do devfreq causam kernel panic no driver `sgpu`).

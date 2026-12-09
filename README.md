@@ -5,7 +5,7 @@ English | [Português (BR)](README.pt-BR.md)
 Voltage, frequency, governor, and power/thermal manager for rooted Samsung Exynos devices, built with Kotlin and Jetpack Compose.
 
 > [!NOTE]
-> **Beta status (`0.0.3-beta`)**: ExyVolt directly interacts with Exynos DVFS voltage tables (`fvmap`), thermal policies, and kernel modules. Review [SECURITY.md](SECURITY.md) before applying any voltage or thermal changes.
+> **Beta status (`0.0.5-beta`)**: ExyVolt directly interacts with Exynos DVFS voltage tables (`fvmap`), thermal policies, and kernel modules. Review [SECURITY.md](SECURITY.md) before applying any voltage or thermal changes.
 
 ## Supported Devices & SoCs
 
@@ -21,7 +21,8 @@ ExyVolt bundles GKI kernel modules scoped to specific Exynos SoCs and Android GK
 ## Features
 
 - **GPU Auto-Sweep & Undervolting**:
-  - Measures each GPU clock in 6.25 mV steps down to the CLDVFS throughput wall or first instability (`PointSweep` on Exynos 2600; interpolated `SegmentSweep` on Exynos 2400 and 1580), followed by full GLES 3.1 compute/render validation.
+  - Measures each GPU clock in 6.25 mV steps down to the CLDVFS throughput wall or first instability (`PointSweep` on Exynos 2600; interpolated `SegmentSweep` on Exynos 2400, 1580, and 1480), using a 100%-lane VALU/SFU/LDS compute kernel with per-sample 64-bit checksums, followed by full-framebuffer 3D render validation checked against a stock-voltage golden reference.
+  - Multi-layer precision guards verify per-clock active residency (`gpu_clock_stats` / `time_in_state`), TMU cooling and SIOP caps, live `fvmap` SRAM integrity, `te_gguard` triggers, read-only `gpu_info` hardware fault counters, incremental `dmesg` `sgpu` faults, and `GLES32.glGetGraphicsResetStatus()`.
   - No hardcoded preset curves: every curve is measured on the target device and fingerprinted to its stock `fvmap` table.
   - `GuardTimeline` attributes delayed `sgpu` job-timeout hangs to the responsible step; `SweepCrash` detects reboots or process kills mid-sweep, collects reboot diagnostics (`reset_reason`, `boot_reset`, `last_kmsg`), and records per-clock caps for subsequent runs.
   - Every live voltage change requires **15-second confirmation** (auto-reverts on timeout) and automatically arms `te_gguard`, a kprobe guard that restores stock GPU voltages *before* `amdgpu_device_gpu_recover` executes.
@@ -30,11 +31,11 @@ ExyVolt bundles GKI kernel modules scoped to specific Exynos SoCs and Android GK
   - Measures real-world power savings of the Sweep-measured curve using 6 A-B-B-A interleaved blocks and a 95% Student-t confidence interval.
   - Uses the MAX77775 fuel-gauge 32-bit coulomb counter (`QH:QL` registers) when available, falling back to sampled driver current.
 - **X-Ray (Power & Silicon Diagnostics)**:
-  - Per-block dynamic power breakdown using Exynos Profiler coefficients, optional CPU cluster calibration against the battery (hardware coulomb counter on MAX77775 or live ADC current + voltage fallback on `s2mf301`), IFPO-compensated GPU utilization on Exynos 2400, and battery-reconciled SoC attribution (`SocAttribution`) under heavy CPU/GPU load.
+  - Per-block dynamic power breakdown using Exynos Profiler coefficients, optional CPU cluster calibration against the battery (hardware coulomb counter on MAX77775 or live ADC current + voltage fallback on `s2mf301`), IFPO-compensated GPU utilization on Exynos 2400 and 1480, and battery-reconciled SoC attribution (`SocAttribution`) under heavy CPU/GPU load.
   - Live PMIC voltage rail inspection (`te_rail`) showing active voltage, bounds, cold compensation, and cross-domain minlocks.
   - Detailed battery telemetry and Samsung CISD lifetime health history.
   - Instant **SIOP** toggle (`ssrm.disable`) with automatic SDHMS restart and pending-state verification (`SiopSync`), plus **Battery Bypass** (Slate Mode).
-  - Read-only **Silicon Quality** (`te_asv`): kernel ASV groups, OTP fuse decoding across Exynos 2600 (`asv_s5e9965`), Exynos 2400 (`asv_s5e9945`), and Exynos 1580 (`asv_s5e8855`), and cross-checks against ECT (`G3_ASVG`, `V*`, `M*`) and boot OPP tables.
+  - Read-only **Silicon Quality** (`te_asv`): kernel ASV groups, OTP fuse decoding across Exynos 2600 (`asv_s5e9965`), Exynos 2400 (`asv_s5e9945`), Exynos 1580 (`asv_s5e8855`), and Exynos 1480 (`asv_s5e8845`), and cross-checks against ECT (`G3_ASVG`, `V*`, `M*`) and boot OPP tables.
 - **System (Clocks & Governors)**:
   - Per-domain CPU and GPU min/max clock range sliders with per-boot user request persistence (`ClockRequests`) and thermal/system ceiling attribution.
   - CPU governor selector and `sgpu` sub-governor control (`conservative`, `interactive`, `profiler`, `static`), keeping the GPU safely inside `sgpu_governor` (generic devfreq governors trigger kernel panics on Samsung `sgpu`).

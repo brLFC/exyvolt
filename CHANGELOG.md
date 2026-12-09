@@ -6,6 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.0.5-beta] - 2026-12-08
+
+GPU Auto-Sweep guard precision hardening and codebase refinement release (`versionCode = 5`).
+
+### Added
+- **Multi-Layer GPU Auto-Sweep Precision Guards (`SweepGuards`)**:
+  - **Clock Residency & Thermal/SIOP Verification**: Snapshots per-clock GPU active residency (`gpu_clock_stats` on Exynos 2600/1580, `interface/time_in_state` on Exynos 2400/1480), effective `max_freq`, `/sys/kernel/gpu/gpu_siop_max_clock`, and `thermal-gpufreq-0/cur_state` before and after every Phase 1 baseline/step and every Phase 2 3D validation window, distinguishing TMU thermal caps from SDHMS SIOP/QoS caps and performing bounded cooldown waits when hot top clocks throttle.
+  - **Multi-Layer Kernel GPU Fault Detection**: Combines `te_gguard/parameters/fired`, pure read-only `/sys/kernel/gpu/gpu_info` hardware exception counters (`GHG_S`, `GPF_S`, `GTO_S`, `GRH_S`, `GRF_S` on Exynos 2600/2400, excluding benign `GCF_S`), incremental `dmesg` `sgpu` fault scanning (catching soft recoveries, skipped second timeouts, VM flush/KIQ errors, and page faults on all 4 SoCs), and `GLES32.glGetGraphicsResetStatus()` with `EGL_CONTEXT_OPENGL_ROBUST_ACCESS`.
+  - **Live `fvmap` SRAM Verification**: Verifies `/sys/module/te_curve/parameters/table` (`readl` from live SRAM) after loading and after measurements so silent stock reverts by `te_gguard` can never pass undetected.
+  - **100%-Coverage SDC Detection (`GpuBenchEngine`)**: Upgraded the Phase 1 compute kernel to stress VALU (FP32 FMA + INT32), SFU (`sqrt`), LDS shared SRAM (`shared` + `barrier()`), and global RMW accumulation across all chained dispatches (`uPass`), hashing 100% of all 65,536 lanes via 64-bit FNV-1a after every single sample and failing on null/uniform readbacks; Phase 2 now captures a stock-voltage 3D golden reference and validates 100% of framebuffer pixels against stock (catching frame-0 deterministic UV artifacts and dropped draws).
+  - **Intermittent CLDVFS Knee Detection**: Evaluates both min-batch (< 98.0%) and confirmed median-batch (< 97.5%) throughput ratios without loosening safety margins.
+
+### Fixed
+- **Phase 2 Silent Stock Validation Fix**: Polls faults before locking each Phase 2 clock (reloading `te_curve` if an idle guard fired), attributes any fault during `lockGpuFreq` to the clock being entered, and verifies live `fvmap` SRAM before marking any clock validated.
+- **Guaranteed PMIC Stock Bounce**: Forces a DVFS clock transition after `rmmod te_curve` before `settleFaults()` and before unloading `te_gguard` on sweep completion, cancellation, or crash recovery so the PMIC rail physically returns to stock before the guard is disarmed.
+- **Baseline Integrity**: Validates `res2` return status, clock residency, and fault state on Phase 1 baseline, resetting `calibratedIters` and `stockGolden` cleanly on baseline retry.
+- **Hardened `te_gguard` Kernel Modules (`s5e9945`, `s5e8855`, `s5e8845`)**: Replaced unsynchronized globals with lock-free 8-slot `passthru` tracking, atomic `fired` counter, serialized `te_act`/`status` updates, and a stock clock-bounce fallback when `cal_dfs_cached_get_rate()` returns `0`, with zero new kernel symbol imports.
+- **Silicon DNA Guard Monitoring**: Polls `te_gguard`/`gpu_info`/`dmesg` faults across UV blocks so guard-triggered stock reverts immediately mark the curve `UNSTABLE` instead of measuring stock power as UV.
+- **Localized Persistent-Shell Timeout**: Added `RootSessions.timeoutText()` to `RootSession.run()` timeout `ShellResult` so timeouts localize cleanly in English and Portuguese.
+- **Concurrent Guard Watcher (`GuardTimeline` Precision)**: Polls `te_gguard/parameters/fired` every 250 ms alongside compute batches so a 5-second GPU hang pinpoints `t_fire` within ±0.25 s instead of inflating the lookback window across already-completed steps.
+- **PointSweep Non-CLDVFS Safety & Monotonicity**: Applies the standard 2-step non-CLDVFS safety margin whenever a CLDVFS-eligible clock stops without hitting CLDVFS (e.g., `limite -12` or guard), and enforces bottom-up voltage monotonicity in `PointSweep.solve()` matching `SegmentSweep`.
+- **Full-Window Auto-Sweep Log Modal**: Moved `DryIceMorphOverlay` into a dedicated edge-to-edge `Dialog` layer (preventing rectangular scrim clipping inside the tab pane and background bleed-through), with inset log framing and live auto-scroll during active sweeps.
+
 ## [0.0.4-beta] - 2026-12-08
 
 Full Exynos 1480 (`s5e8845`, Galaxy A55) release (`versionCode = 4`), hardware-validated on `SM-A556E`.

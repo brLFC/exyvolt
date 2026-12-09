@@ -32,7 +32,7 @@ data class PowerCounters(
     val curve: List<FvPoint>?,
     /**
      * Instantaneous active GPU utilization (0..100%) excluding IFPO, sampled only on chips using
-     * [GpuTimeSource.DEVFREQ_TIME_IN_STATE] (Exynos 2400). Null on chips with `gpu_clock_stats`.
+     * [GpuTimeSource.DEVFREQ_TIME_IN_STATE] (Exynos 2400 / 1480). Null on chips with `gpu_clock_stats`.
      */
     val gpuBusyPct: Int? = null
 )
@@ -202,7 +202,7 @@ object PowerMath {
         val d = deltaWeights(prev.gpuTimeUs, cur.gpuTimeUs)
         val on = d.values.sum().toDouble()
         val residency = (on / dtUs).coerceIn(0.0, 1.0)
-        // On chips without gpu_clock_stats (Exynos 2400), devfreq time_in_state counts IFPO idle
+        // On chips without gpu_clock_stats (Exynos 2400 / 1480), devfreq time_in_state counts IFPO idle
         // time as active at the current clock; scale residency by active GPU utilization (0..100%).
         // When suspended (residency == 0), active remains 0 even if the last utilization reading is stale.
         val util = cur.gpuBusyPct?.let { curPct ->
@@ -322,13 +322,13 @@ object PowerMath {
                     val us = p[2].toLongOrNull()
                     if (khz != null && us != null) gpu[khz] = us
                 }
-                // sgpu time_in_state (Exynos 2400): ms spent at clock.
+                // sgpu time_in_state (Exynos 2400 / 1480): ms spent at clock.
                 "GM" -> if (p.size >= 3) {
                     val khz = p[1].toIntOrNull()
                     val ms = p[2].toLongOrNull()
                     if (khz != null && ms != null) gpu[khz] = ms * 1000L
                 }
-                // Active GPU utilization % excluding IFPO (Exynos 2400 gpu_busy / current_utilization).
+                // Active GPU utilization % excluding IFPO (Exynos 2400 / 1480 gpu_busy / current_utilization).
                 "GU" -> p.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..100 }?.let { gpuBusyPct = it }
                 "CF" -> if (p.size >= 3) {
                     val dom = policyDomain[p[1]]

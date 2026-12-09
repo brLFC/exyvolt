@@ -1,6 +1,5 @@
 package com.exyvolt.app.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
@@ -15,7 +14,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -24,6 +22,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,6 +38,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -84,6 +84,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.exyvolt.app.BuildConfig
 import com.exyvolt.app.R
 import com.exyvolt.app.core.ChipProfiles
@@ -225,7 +227,8 @@ internal fun ActivityBar(
 }
 
 /**
- * Full-screen "Dry Ice" morphing overlay (replaces stark AlertDialogs with an elastic frosted-glass sheet).
+ * Full-screen "Dry Ice" modal overlay rendered in its own window layer so the backdrop covers the
+ * entire screen (header, tabs, margins, and floating dock) without clipping to the active tab pane.
  */
 @Composable
 internal fun DryIceMorphOverlay(
@@ -236,46 +239,68 @@ internal fun DryIceMorphOverlay(
     actions: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit
 ) {
+    if (!visible) return
     val pal = LocalExyPalette.current
-    BackHandler(enabled = visible, onBack = onDismiss)
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f)),
-        exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.92f, animationSpec = tween(140))
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xD605080F))
-                .clickable(onClick = onDismiss)
-                .padding(horizontal = 18.dp, vertical = 32.dp)
+                .background(Color(0xCC04070E))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+                .systemBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 20.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(Brush.verticalGradient(listOf(Color(0xF0121C2E), Color(0xF5090D16))))
-                    .border(1.2.dp, Brush.linearGradient(listOf(pal.dryIceRimTop, pal.dryIceRimBottom)), RoundedCornerShape(26.dp))
-                    .clickable(enabled = false) {}
-                    .padding(18.dp)
+            AnimatedVisibility(
+                visible = entered,
+                enter = fadeIn(tween(150)) + scaleIn(
+                    initialScale = 0.94f,
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
+                ),
+                exit = fadeOut(tween(120))
             ) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(title, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 1.6.sp, color = pal.accent2)
-                        if (!subtitle.isNullOrBlank()) {
-                            Text(subtitle, fontSize = 11.sp, color = pal.inkMuted)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xFA121C2E), Color(0xFC090D16))))
+                        .border(1.2.dp, Brush.linearGradient(listOf(pal.dryIceRimTop, pal.dryIceRimBottom)), RoundedCornerShape(24.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .padding(16.dp)
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(title, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 1.6.sp, color = pal.accent2)
+                            if (!subtitle.isNullOrBlank()) {
+                                Text(subtitle, fontSize = 11.sp, color = pal.inkMuted, maxLines = 1)
+                            }
+                        }
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.cd_close), tint = pal.inkMuted, modifier = Modifier.size(18.dp))
                         }
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.cd_close), tint = pal.inkMuted, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.height(10.dp))
+                    content()
+                    Spacer(Modifier.height(12.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        actions()
                     }
-                }
-                Spacer(Modifier.height(12.dp))
-                content()
-                Spacer(Modifier.height(12.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    actions()
                 }
             }
         }

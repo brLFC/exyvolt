@@ -155,6 +155,12 @@ class SiliconDnaEngine(
                     repo.prepareGpuForTest()
                     repo.lockGpuForTest(lockKhz, viaKhz)
 
+                    // Seed kernel GPU fault baseline (te_gguard + gpu_info + dmesg) so a guard trigger
+                    // during any UV block marks the curve UNSTABLE instead of measuring stock voltage.
+                    val faultScript = SweepGuards.faultSnapshotScript()
+                    var faultSnap = SweepGuards.parseFaultSnapshot(shell.exec(faultScript).stdout)
+                    val seenDmesg = LinkedHashSet(faultSnap.dmesgFaults)
+
                     // Idle baseline: GPU locked, 3D workload paused.
                     progress("Linha de base sem carga...", 0.05f, CoreText.Res(CoreTextKey.DNA_PHASE_BASELINE))
                     delay(1_000L)
@@ -205,6 +211,29 @@ class SiliconDnaEngine(
                         if (uv) {
                             uvChecked += counters.checkedFrames.get() - c0
                             uvErrors += counters.divergences.get() - d0
+                            val curFault = SweepGuards.parseFaultSnapshot(
+                                shell.exec(faultScript).stdout,
+                                fallbackGuardFired = faultSnap.guardFired
+                            )
+                            val delta = SweepGuards.diffFaults(faultSnap.copy(dmesgFaults = seenDmesg), curFault)
+                            seenDmesg.addAll(curFault.dmesgFaults)
+                            faultSnap = curFault
+                            if (delta.anyFault) {
+                                uvErrors++
+                                // If te_gguard restored stock fvmap in RAM, unload te_curve so the next UV
+                                // segment reloads fresh UV instead of measuring stock as UV.
+                                if (delta.fvmapRestoredByGuard) {
+                                    shell.exec("lsmod | grep -q '^te_curve ' && rmmod te_curve 2>/dev/null || true")
+                                }
+                            }
+                        } else {
+                            // Keep fault baseline synced across stock segments so stock events are not blamed on UV.
+                            val curFault = SweepGuards.parseFaultSnapshot(
+                                shell.exec(faultScript).stdout,
+                                fallbackGuardFired = faultSnap.guardFired
+                            )
+                            seenDmesg.addAll(curFault.dmesgFaults)
+                            faultSnap = curFault
                         }
                         segments += buildSegment(uv, raw, frames, wallS, lockKhz, lsbMah, voltageFallback)
                         if (i % 4 == 3) {

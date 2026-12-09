@@ -300,7 +300,9 @@ internal fun CoreTextKey.stringRes(): Int = when (this) {
     CoreTextKey.SWEEP_DETAIL_P1_STEP -> R.string.core_sweep_detail_p1_step
     CoreTextKey.SWEEP_DETAIL_P1_RECOVER -> R.string.core_sweep_detail_p1_recover
     CoreTextKey.SWEEP_DETAIL_P1_GUARD -> R.string.core_sweep_detail_p1_guard
+    CoreTextKey.SWEEP_DETAIL_COOLDOWN -> R.string.core_sweep_detail_cooldown
     CoreTextKey.SWEEP_PHASE_2 -> R.string.core_sweep_phase_2
+    CoreTextKey.SWEEP_DETAIL_P2_GOLDEN -> R.string.core_sweep_detail_p2_golden
     CoreTextKey.SWEEP_DETAIL_P2_STEP -> R.string.core_sweep_detail_p2_step
     CoreTextKey.SWEEP_DETAIL_P2_GUARD -> R.string.core_sweep_detail_p2_guard
     CoreTextKey.SWEEP_DETAIL_CURVE_READY -> R.string.core_sweep_detail_curve_ready

@@ -728,7 +728,9 @@
     <string name="core_sweep_detail_p1_step">%1$d MHz @ %2$s mV (-%3$d)</string>
     <string name="core_sweep_detail_p1_recover">%1$d MHz · waiting for GPU recovery</string>
     <string name="core_sweep_detail_p1_guard">%1$d MHz · checking guard</string>
+    <string name="core_sweep_detail_cooldown">%1$d MHz · cooling GPU (%2$.1f°C)</string>
     <string name="core_sweep_phase_2">Phase 2 · 3D Validation</string>
+    <string name="core_sweep_detail_p2_golden">Capturing 3D stock reference…</string>
     <string name="core_sweep_detail_p2_step">%1$d MHz @ %2$s mV%3$s</string>
     <string name="core_sweep_detail_p2_guard">%1$d MHz @ %2$s mV%3$s · checking guard</string>
     <string name="core_sweep_detail_curve_ready">Validated curve ready</string>
