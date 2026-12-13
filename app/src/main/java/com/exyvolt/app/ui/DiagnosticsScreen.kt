@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,21 +46,24 @@ import kotlin.math.abs
 @Composable
 internal fun InstrumentDiagnostics(state: KernelUiState, vm: KernelViewModel) {
     Column(modifier = Modifier.fillMaxSize()) {
-        FrostedSegmentedRow(
+        SegmentSelector(
             items = DiagSubTab.entries.map { stringResource(it.labelRes) },
             selectedIndex = state.diagSubTab.ordinal,
             onSelect = { vm.selectDiagSubTab(DiagSubTab.entries[it]) }
         )
         Spacer(Modifier.height(6.dp))
         Box(modifier = Modifier.weight(1f)) {
-            when (state.diagSubTab) {
-                DiagSubTab.POWER -> PowerDiagPane(state, vm)
-                DiagSubTab.SILICON -> LazyColumn(
-                    modifier = Modifier.fillMaxSize().dryIceFadeEdges(),
-                    contentPadding = PaddingValues(top = 6.dp, bottom = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    item { SiliconQualityCard(state.silicon, state.siliconError, state.busy, state.canMutateHardware, vm) }
+            val panes = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            panes.SaveableStateProvider(state.diagSubTab.name) {
+                when (state.diagSubTab) {
+                    DiagSubTab.POWER -> PowerDiagPane(state, vm)
+                    DiagSubTab.SILICON -> LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item { SiliconQualityCard(state.silicon, state.siliconError, state.busy, state.canMutateHardware, vm) }
+                    }
                 }
             }
         }
@@ -81,19 +83,20 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
     val railList = if (showAllRails || primaryRails.isEmpty()) state.rails else primaryRails
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().dryIceFadeEdges(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 6.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Dashboard's Energy card opens this tab, so Battery goes first.
         item { BatteryDetailCard(state) }
         item { PowerBlocksCard(state, vm) }
+        item { PowerSparklineCard(vm) }
 
         // SIOP and charge pause grouped in a single card.
         item {
-            FrostedSurface(modifier = Modifier.fillMaxWidth()) {
+            Panel(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.diag_thermal_charge_title), style = CardTitleStyle, color = pal.accent2)
+                    Text(stringResource(R.string.diag_thermal_charge_title), modifier = Modifier.weight(1f), style = CardTitleStyle, color = pal.accent2)
                     InfoChip(expanded = showSwitchInfo) { showSwitchInfo = !showSwitchInfo }
                 }
                 InfoBubbleSection(
@@ -102,16 +105,19 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
                     expanded = showSwitchInfo,
                     onClose = { showSwitchInfo = false }
                 )
-                val siopOn = t?.siopDisabled != true
-                val siopSub = stringResource(
-                    when {
-                        state.siopPending -> R.string.diag_siop_sub_pending
-                        siopOn -> R.string.diag_siop_sub_on
-                        else -> R.string.diag_siop_sub_off
-                    }
-                )
-                LabeledSwitchRow("SIOP", siopSub, siopOn, hw) { vm.setSiopEnabled(it) }
-                if (state.siopPending) {
+                val disabled = t?.siopDisabled
+                if (disabled == null) {
+                    Text(stringResource(if (t == null) R.string.siop_reading else R.string.siop_unavailable),
+                        fontSize = 13.sp, color = pal.inkMuted, modifier = Modifier.padding(vertical = 12.dp))
+                } else {
+                    val siopSub = stringResource(when {
+                        disabled && state.siopPending -> R.string.diag_siop_sub_pending
+                        disabled -> R.string.diag_siop_sub_off
+                        else -> R.string.diag_siop_sub_on
+                    })
+                    LabeledSwitchRow("SIOP", siopSub, !disabled, hw, vm::setSiopEnabled)
+                }
+                if (disabled == true && state.siopPending) {
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             stringResource(R.string.diag_siop_pending_hint),
@@ -119,7 +125,7 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
                             fontSize = 10.5.sp,
                             color = pal.warn
                         )
-                        GlassMiniButton(stringResource(R.string.diag_siop_apply_now), pal.accent2, enabled = hw, onClick = vm::restartSdhms)
+                        PanelButton(stringResource(R.string.diag_siop_apply_now), pal.accent2, enabled = hw, onClick = vm::restartSdhms)
                     }
                 }
                 LabeledSwitchRow(
@@ -133,7 +139,7 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
 
         // PMIC rails: tapping the header expands the list and triggers the first te_rail read.
         if (state.railsAvailable) item {
-            FrostedSurface(
+            Panel(
                 modifier = Modifier.fillMaxWidth(),
                 highlighted = railsOpen,
                 onClick = {
@@ -159,9 +165,9 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
                 if (railsOpen && state.rails.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        GlassMiniButton(stringResource(R.string.diag_rails_reread), pal.accent2, enabled = hw, onClick = vm::loadRails)
+                        PanelButton(stringResource(R.string.diag_rails_reread), pal.accent2, enabled = hw, onClick = vm::loadRails)
                         if (state.rails.size > primaryRails.size && primaryRails.isNotEmpty()) {
-                            GlassMiniButton(
+                            PanelButton(
                                 if (showAllRails) stringResource(R.string.diag_rails_primary) else stringResource(R.string.diag_rails_all, state.rails.size),
                                 pal.inkMuted
                             ) { showAllRails = !showAllRails }
@@ -176,7 +182,7 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
 
         // Thermal sensors grid: three per row, colored by temperature.
         item {
-            FrostedSurface(modifier = Modifier.fillMaxWidth()) {
+            Panel(modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.diag_thermals_title), style = CardTitleStyle, color = pal.inkMuted)
                 Spacer(Modifier.height(6.dp))
                 val thermals = t?.thermalsC.orEmpty()
@@ -192,7 +198,7 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
                                 else -> pal.accent2
                             }
                             Row(
-                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(pal.track).padding(horizontal = 8.dp, vertical = 5.dp),
+                                modifier = Modifier.weight(1f).clip(androidx.compose.ui.graphics.RectangleShape).background(pal.track).padding(horizontal = 8.dp, vertical = 5.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(thermalZoneUi(zone), fontSize = 10.5.sp, color = pal.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -211,7 +217,7 @@ internal fun PowerDiagPane(state: KernelUiState, vm: KernelViewModel) {
 internal fun RailRow(rail: RailReading) {
     val pal = LocalExyPalette.current
     val frac = ((rail.curMv - 400.0) / 800.0).toFloat().coerceIn(0.06f, 1f)
-    FrostedSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+    Panel(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(rail.name, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = pal.inkPrimary)
             Text(
@@ -253,7 +259,7 @@ internal fun BatteryDetailCard(state: KernelUiState) {
     fun volts(mv: Int?) = mv?.let { "%.3f V".format(it / 1000.0) } ?: "-"
     fun deg(c: Double?) = c?.let { "%.1f °C".format(it) } ?: "-"
 
-    FrostedSurface(modifier = Modifier.fillMaxWidth(), highlighted = true) {
+    Panel(modifier = Modifier.fillMaxWidth(), highlighted = true) {
         val level = b?.levelPct ?: t?.batteryPct?.toIntOrNull()
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             Column(modifier = Modifier.weight(1f)) {
@@ -272,7 +278,7 @@ internal fun BatteryDetailCard(state: KernelUiState) {
         Spacer(Modifier.height(6.dp))
         if (b == null) {
             Text(stringResource(R.string.bat_reading), fontSize = 11.sp, color = pal.inkDim)
-            return@FrostedSurface
+            return@Panel
         }
         SpecRow(stringResource(R.string.bat_spec_temp_current), "${deg(b.tempC)} · ${b.currentNowMa?.let { "${abs(it)} mA" } ?: "-"}")
         SpecRow(

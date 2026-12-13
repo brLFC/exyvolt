@@ -105,6 +105,7 @@ object SupportLog {
             sec "ENERGIA"
             ls /sys/class/power_supply 2>/dev/null | tr '\n' ' '; echo
             echo "battery_probe: status=§(cat ${HardwareSpec.BAT_DIR}/status 2>/dev/null) current_now=§(cat ${HardwareSpec.BAT_DIR}/current_now 2>/dev/null) voltage_now=§(cat ${HardwareSpec.BAT_DIR}/voltage_now 2>/dev/null) slate=§([ -e ${HardwareSpec.BAT_DIR}/batt_slate_mode ] && echo sim || echo não)"
+            for d in /sys/class/backlight/*; do [ -d "§d" ] && echo "backlight (§{d##*/}): cur=§(cat §d/brightness 2>/dev/null) max=§(cat §d/max_brightness 2>/dev/null)"; done
             # Fuel gauge coulomb counter (Silicon DNA & calibration): yes/no only, no raw readings.
             for f in /sys/class/power_supply/*/fg_data; do [ -r "§f" ] && echo "fg_data (§{f#/sys/class/power_supply/}): contador de carga §(grep -qi '^0x4d:' "§f" && echo sim || echo não)"; done
             for d in /sys/class/power_supply/*fuelgauge*; do [ -d "§d" ] && echo "fg_nodes (§{d##*/}): §(ls §d 2>/dev/null | tr '\n' ' ')"; done

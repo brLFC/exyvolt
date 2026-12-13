@@ -170,14 +170,24 @@ internal fun SettingsOverlayScreen(state: KernelUiState, vm: KernelViewModel) {
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().dryIceFadeEdges(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 8.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            FrostedSurface(modifier = Modifier.fillMaxWidth(), highlighted = true) {
+            Panel(Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.appearance_label), style = CardTitleStyle, color = pal.inkPrimary)
+                Spacer(Modifier.height(10.dp))
+                SegmentSelector(
+                    listOf(stringResource(R.string.appearance_system), stringResource(R.string.appearance_light),
+                        stringResource(R.string.appearance_dark)), state.appearance.ordinal
+                ) { vm.selectAppearance(com.exyvolt.app.core.Appearance.entries[it]) }
+            }
+        }
+        item {
+            Panel(modifier = Modifier.fillMaxWidth(), highlighted = true) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.settings_adapt_title, state.adaptedCount, state.totalModules), style = CardTitleStyle, color = pal.accent2)
+                    Text(stringResource(R.string.settings_adapt_title, state.adaptedCount, state.totalModules), modifier = Modifier.weight(1f), style = CardTitleStyle, color = pal.accent2)
                     InfoChip(expanded = showAdaptInfo) { showAdaptInfo = !showAdaptInfo }
                 }
                 InfoBubbleSection(
@@ -209,22 +219,22 @@ internal fun SettingsOverlayScreen(state: KernelUiState, vm: KernelViewModel) {
                 }
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassMiniButton(stringResource(R.string.settings_btn_adapt), pal.accent2, enabled = hw, onClick = vm::adaptAllModules)
-                    GlassMiniButton(
+                    PanelButton(stringResource(R.string.settings_btn_adapt), pal.accent2, enabled = hw, onClick = vm::adaptAllModules)
+                    PanelButton(
                         stringResource(R.string.settings_btn_test_kernel),
                         pal.accent,
                         enabled = hw && state.adaptedCount >= state.totalModules,
                         onClick = vm::testModulesInKernel
                     )
-                    GlassMiniButton(stringResource(R.string.dash_shortcut_support_log), pal.inkPrimary, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
-                    GlassMiniButton(stringResource(R.string.settings_btn_welcome), pal.inkMuted, onClick = vm::reopenOnboarding)
+                    PanelButton(stringResource(R.string.dash_shortcut_support_log), pal.inkPrimary, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
+                    PanelButton(stringResource(R.string.settings_btn_welcome), pal.inkMuted, onClick = vm::reopenOnboarding)
                 }
             }
         }
         item {
-            FrostedSurface(modifier = Modifier.fillMaxWidth()) {
+            Panel(modifier = Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.settings_ksu_title), style = CardTitleStyle, color = pal.accent2)
+                    Text(stringResource(R.string.settings_ksu_title), modifier = Modifier.weight(1f), style = CardTitleStyle, color = pal.accent2)
                     InfoChip(expanded = showKsuInfo) { showKsuInfo = !showKsuInfo }
                 }
                 InfoBubbleSection(
@@ -269,27 +279,27 @@ internal fun SettingsOverlayScreen(state: KernelUiState, vm: KernelViewModel) {
                 }
                 Spacer(Modifier.height(10.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassMiniButton(
+                    PanelButton(
                         stringResource(if (ksu?.installed == true) R.string.settings_ksu_btn_update else R.string.settings_ksu_btn_install),
                         pal.accent,
                         enabled = hw && curveUsable(state),
                         onClick = vm::installKsuModule
                     )
                     if (ksu?.installed == true && ksu.bootBlocked) {
-                        GlassMiniButton(stringResource(R.string.settings_ksu_btn_reset_fail), pal.inkPrimary, enabled = hw, onClick = vm::resetKsuFailures)
+                        PanelButton(stringResource(R.string.settings_ksu_btn_reset_fail), pal.inkPrimary, enabled = hw, onClick = vm::resetKsuFailures)
                     }
                 }
             }
         }
         item {
-            FrostedSurface(modifier = Modifier.fillMaxWidth()) {
+            Panel(modifier = Modifier.fillMaxWidth()) {
                 Text("CURVA.TXT", style = CardTitleStyle, color = pal.accent2)
                 Spacer(Modifier.height(6.dp))
                 SpecRow(stringResource(R.string.settings_curva_origin), state.curvaSource?.uiLabel() ?: "-")
                 Spacer(Modifier.height(6.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.settings_curva_delete_label), fontSize = 13.sp, color = pal.inkPrimary, modifier = Modifier.weight(1f))
-                    GlassMiniButton(
+                    PanelButton(
                         stringResource(R.string.action_delete),
                         pal.danger,
                         enabled = hw && state.curvaSource != null && state.curvaSource.origin != CurvaOrigin.MISSING
@@ -302,14 +312,14 @@ internal fun SettingsOverlayScreen(state: KernelUiState, vm: KernelViewModel) {
             item {
                 val bootSubject = stringResource(R.string.boot_log_share_subject)
                 val shareChooser = stringResource(R.string.share_log_chooser)
-                FrostedSurface(modifier = Modifier.fillMaxWidth()) {
+                Panel(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(stringResource(R.string.settings_boot_log_title), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkMuted)
-                        GlassMiniButton(stringResource(R.string.action_share_log), pal.accent2) {
+                        PanelButton(stringResource(R.string.action_share_log), pal.accent2) {
                             vm.shareTextLog(
                                 kind = "boot",
                                 content = ksuLog,

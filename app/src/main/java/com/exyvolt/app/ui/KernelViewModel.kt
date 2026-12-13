@@ -1,5 +1,8 @@
 package com.exyvolt.app.ui
 
+import com.exyvolt.app.core.ProfileSession
+import com.exyvolt.app.core.Appearance
+import android.content.res.Configuration
 import android.app.Application
 import android.content.Context
 import android.os.SystemClock
@@ -20,6 +23,7 @@ import com.exyvolt.app.core.CoreText
 import com.exyvolt.app.core.CurvaOrigin
 import com.exyvolt.app.core.CurvaPoint
 import com.exyvolt.app.core.CurvaSource
+import com.exyvolt.app.core.EfficiencyMapState
 import com.exyvolt.app.core.FuelGaugeProbe
 import com.exyvolt.app.core.FvPoint
 import com.exyvolt.app.core.FvmapMath
@@ -32,6 +36,8 @@ import com.exyvolt.app.core.ModuleEngine
 import com.exyvolt.app.core.PowerBreakdown
 import com.exyvolt.app.core.PowerCoeffs
 import com.exyvolt.app.core.PowerCounters
+import com.exyvolt.app.core.PowerHistory
+import com.exyvolt.app.core.PowerHistoryPoint
 import com.exyvolt.app.core.PowerCal
 import com.exyvolt.app.core.PowerCalState
 import com.exyvolt.app.core.PowerCalibration
@@ -46,6 +52,8 @@ import com.exyvolt.app.core.SiliconReport
 import com.exyvolt.app.core.SupportLog
 import com.exyvolt.app.core.SweepCrash
 import com.exyvolt.app.core.TelemetrySnapshot
+import com.exyvolt.app.core.TuningProfile
+import com.exyvolt.app.core.TuningProfileStore
 import com.exyvolt.app.core.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -71,15 +79,16 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Order here defines the bottom dock order. */
+/** Order here defines the top selector order. */
 enum class MainTab(@StringRes val labelRes: Int) {
     DASHBOARD(R.string.tab_dashboard),
+    PROFILES(R.string.subtab_profiles),
     SWEEP(R.string.tab_sweep),
     DIAGNOSTICS(R.string.tab_diagnostics),
     SYSTEM(R.string.tab_system)
 }
 
-/** Sweep tab: measure the curve (Auto-Sweep) or tune it point by point (Advanced). */
+/** GPU tests and point-by-point editing. */
 enum class SweepSubTab(@StringRes val labelRes: Int) {
     AUTO(R.string.subtab_auto_sweep),
     ADVANCED(R.string.subtab_advanced)
@@ -115,8 +124,16 @@ data class SupportLogResult(
     val fileName: String
 )
 
+/** High-frequency (~1.0 s) power & sparkline slice separated from [KernelUiState] to avoid full-tree recomposition. */
+@Immutable
+data class LivePowerState(
+    val breakdown: PowerBreakdown? = null,
+    val history: List<PowerHistoryPoint> = emptyList()
+)
+
 @Immutable
 data class KernelUiState(
+    val appearance: Appearance = Appearance.SYSTEM,
     val showOnboarding: Boolean = true,
     val showSettings: Boolean = false,
     /** Welcome screen reopened from Settings (Back returns to the app instead of exiting). */
@@ -158,6 +175,10 @@ data class KernelUiState(
     val selectedClockDomain: String = "G3D",
     val sweep: AutoSweepProgress = AutoSweepProgress(),
     val dna: SiliconDnaState = SiliconDnaState(),
+    /** Multi-clock Silicon DNA Efficiency Map (Low / Mid / High clocks). */
+    val effMap: EfficiencyMapState = EfficiencyMapState(),
+    /** Saved named tuning profiles scoped to this SoC. */
+    val tuningProfiles: List<TuningProfile> = emptyList(),
     /** Selected GPU clock (kHz) for Silicon DNA; null = Auto (highest dynamic saving in safe band). */
     val selectedDnaKhz: Int? = null,
     /** Power model calibration state against the battery and its saved factors. */
@@ -169,8 +190,6 @@ data class KernelUiState(
     val pendingConfirm: PendingVoltageConfirm? = null,
     /** SIOP is disabled in the file, but the running SDHMS started before it (only takes effect after restart). */
     val siopPending: Boolean = false,
-    /** Estimated per-block power (Exynos Profiler model); null = fewer than two samples so far. */
-    val powerBreakdown: PowerBreakdown? = null,
     /** Dashboard cards in user-selected order. */
     val dashCards: List<DashCard> = DashCard.DEFAULT,
     val dashEditing: Boolean = false,
@@ -200,7 +219,7 @@ data class KernelUiState(
 ) {
     /** Can a hardware/kernel-mutating operation start right now? */
     val canMutateHardware: Boolean
-        get() = rootGranted && !busy && !sweep.running && !dna.running && !powerCalState.running && pendingConfirm == null
+        get() = rootGranted && !busy && !sweep.running && !dna.running && !effMap.running && !powerCalState.running && pendingConfirm == null
 
     /** Entry unlocked: root granted, modules adapted and accepted by the kernel, on a non-validation chip. */
     val canEnterApp: Boolean
@@ -224,8 +243,24 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     private val calEngine = PowerCalibrationEngine(application.applicationContext, repo)
 
     private val prefs = application.getSharedPreferences("exyvolt_prefs", Context.MODE_PRIVATE)
-    private val _ui = MutableStateFlow(KernelUiState())
+    private val _ui = MutableStateFlow(KernelUiState(
+        appearance = Appearance.entries.firstOrNull { it.name == prefs.getString("appearance", null) } ?: Appearance.SYSTEM
+    ))
+
+    fun selectAppearance(mode: Appearance) {
+        prefs.edit().putString("appearance", mode.name).apply()
+        _ui.update { it.copy(appearance = mode) }
+    }
+
+    private fun reportFinish() = _ui.value.appearance.finish(
+        (getApplication<Application>().resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+    )
     val ui: StateFlow<KernelUiState> = _ui.asStateFlow()
+
+    /** Isolated 1.0 s power breakdown + 60-sample sparkline ring buffer. */
+    private val _livePower = MutableStateFlow(LivePowerState())
+    val livePower: StateFlow<LivePowerState> = _livePower.asStateFlow()
 
     /** One-shot file sharing requests handled by the foreground Activity via Android's Sharesheet. */
     private val _shareEvents = Channel<SharePayload>(Channel.BUFFERED)
@@ -250,10 +285,12 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     private var confirmJob: Job? = null
     private var sweepJob: Job? = null
     private var dnaJob: Job? = null
+    private var effMapJob: Job? = null
     private var calJob: Job? = null
     private var rootWatchJob: Job? = null
     private var uiVisible = false
 
+    private var confirmDeadlineMs = 0L
     private var pendingRevert: (suspend () -> String)? = null
     private var pendingOnConfirm: (suspend () -> String?)? = null
 
@@ -268,7 +305,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     private var powerCoeffs: List<PowerCoeffs>? = null
     private var bootVolt: Map<String, List<Pair<Int, Int>>> = emptyMap()
     private var fgInfo: FuelGaugeProbe.Info? = null
-    private var liveLsbMah: Double? = null
+    private val scaleTracker = PowerMath.ScaleTracker()
     private var powerSetupJob: Job? = null
     private val powerBaseTracker = SocAttribution.BaseTracker()
 
@@ -295,7 +332,8 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
                 testInterruptedModule = if (interrupted) prefs.getString(PREF_TEST_MODULE, null) else null,
                 factoryG3d = loadCachedFactoryG3d(),
                 dashCards = DashLayout.decode(prefs.getString(DashLayout.PREF_KEY, null)),
-                powerCal = PowerCalibration.decode(prefs.getString(PREF_POWER_CAL, null))
+                powerCal = PowerCalibration.decode(prefs.getString(PREF_POWER_CAL, null)),
+                tuningProfiles = TuningProfileStore.loadForSoc(application.filesDir, ChipProfiles.current.soc)
             )
         }
         viewModelScope.launch {
@@ -303,6 +341,10 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
             val modulesChanged = runSuspendCatching { moduleEngine.syncBundledModules() }.getOrDefault(false)
             val rootOk = runSuspendCatching { repo.requestRootDirect() }.getOrDefault(false)
             _ui.update { it.copy(rootGranted = rootOk, rootChecked = true) }
+            if (rootOk) {
+                // Crash recovery: ensure gpu_max_clock permissions are never left read-only after an abrupt kill.
+                runSuspendCatching { repo.releaseGpuMaxClockIsolation() }
+            }
             if (modulesChanged) {
                 val report = if (rootOk) runSuspendCatching { moduleEngine.adaptAllForCurrentKernel() }.getOrNull() else null
                 val (r, t) = moduleEngine.adaptedCountForCurrentKernel()
@@ -341,6 +383,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         refreshJob = null
         prevPower = null
         powerBaseTracker.reset()
+        _livePower.update { it.copy(breakdown = null) }
         stopRootWatch()
     }
 
@@ -351,7 +394,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
             while (isActive) {
                 val s = _ui.value
                 var nextDelayMs = IDLE_TICK_MS
-                if (!s.showOnboarding && !s.busy && !s.sweep.running && !s.dna.running && !s.powerCalState.running) {
+                if (!s.showOnboarding && !s.busy && !s.sweep.running && !s.dna.running && !s.effMap.running && !s.powerCalState.running) {
                     val power = wantsPower(s)
                     if (power) ensurePowerModel()
                     val hadPrevPower = prevPower != null
@@ -378,6 +421,8 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
                         power -> POWER_TICK_MS
                         else -> IDLE_TICK_MS
                     }
+                    val elapsed = SystemClock.elapsedRealtime() - now
+                    nextDelayMs = (nextDelayMs - elapsed).coerceAtLeast(100L)
                 }
                 delay(nextDelayMs)
             }
@@ -428,10 +473,8 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         val prev = prevPower
         prevPower = cur
         val coeffs = powerCoeffs
-        if (cur != null && prev != null && liveLsbMah == null) {
-            PowerMath.inferLiveLsbMah(prev, cur, fgInfo?.fgResistor)?.let { liveLsbMah = it }
-        }
         val breakdown = if (cur != null && prev != null && !coeffs.isNullOrEmpty()) {
+            val liveLsbMah = scaleTracker.observe(PowerMath.inferLiveLsbMah(prev, cur, fgInfo?.fgResistor))
             val (windowBatMw, powerSource) = PowerMath.windowBatteryPower(prev, cur, liveLsbMah)
             runCatching { PowerMath.breakdown(prev, cur, coeffs, bootVolt, windowBatMw, powerSource) }.getOrNull()
         } else {
@@ -440,12 +483,22 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         // Apply calibrated CPU factors, then run continuous conservation-of-energy MAP attribution.
         val calibrated = breakdown?.let { b -> _ui.value.powerCal?.let { PowerCalibration.apply(b, it.map) } ?: b }
         val shown = calibrated?.let { b ->
-            SocAttribution.attribute(b, powerBaseTracker, ChipProfiles.current, _ui.value.powerBreakdown)
+            SocAttribution.attribute(b, powerBaseTracker, ChipProfiles.current, _livePower.value.breakdown)
+        }
+        if (shown != null) {
+            val pt = PowerHistory.fromBreakdown(shown, snap.thermalsC["G3D"], SystemClock.elapsedRealtime())
+            _livePower.update { curLive ->
+                curLive.copy(
+                    breakdown = shown,
+                    history = PowerHistory.append(curLive.history, pt)
+                )
+            }
+        } else {
+            _livePower.update { it.copy(breakdown = null) }
         }
         _ui.update {
             it.copy(
                 telemetry = snap,
-                powerBreakdown = shown ?: it.powerBreakdown,
                 clockDomains = clocks ?: it.clockDomains,
                 battery = battery ?: batteryFast?.let { b -> BatteryMath.keepSlow(b, it.battery) } ?: it.battery
             )
@@ -466,7 +519,9 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     /** App killed mid-power-calibration? Restore locked clocks to their prior state. */
     private suspend fun recoverInterruptedCalibration() {
         if (calJob?.isActive == true) return
-        val recovered = runSuspendCatching { hwMutex.withLock { calEngine.recoverInterrupted() } }.getOrDefault(false)
+        val recovered = runSuspendCatching { hwMutex.withLock { calEngine.recoverInterrupted() } }
+            .onFailure { _ui.update { state -> state.copy(error = str(R.string.core_cal_err_restore)) } }
+            .getOrDefault(false)
         if (recovered) _ui.update { it.copy(message = str(R.string.vm_msg_cal_recovered)) }
     }
 
@@ -542,7 +597,9 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 repeat(60) {
                     val st = _ui.value
-                    if (!st.showOnboarding || st.rootGranted) return@launch
+                    if (!st.showOnboarding || st.rootGranted) {
+                        return@launch
+                    }
                     if (!st.busy) {
                         val ok = runSuspendCatching { repo.requestRootDirect() }.getOrDefault(false)
                         if (ok) {
@@ -821,6 +878,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     fun selectTab(tab: MainTab) {
         _ui.update { it.copy(tab = tab, showSettings = false, dashEditing = it.dashEditing && tab == MainTab.DASHBOARD) }
         when (tab) {
+            MainTab.PROFILES -> Unit
             MainTab.SYSTEM -> loadClockDomains()
             MainTab.DIAGNOSTICS -> onDiagSubTabShown(_ui.value.diagSubTab)
             MainTab.SWEEP -> onSweepSubTabShown(_ui.value.sweepSubTab)
@@ -898,6 +956,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         return when {
             s.sweep.running -> str(R.string.vm_block_sweep)
             s.dna.running -> str(R.string.vm_block_dna)
+            s.effMap.running -> str(R.string.vm_block_effmap)
             s.powerCalState.running -> str(R.string.vm_block_cal)
             s.pendingConfirm != null -> str(R.string.vm_block_confirm)
             else -> null
@@ -950,27 +1009,41 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         if (!tryBeginHardwareOp()) return
         viewModelScope.launch {
-            val result = runCatching { hwMutex.withLock { applyBlock() } }
+            val owner = this
+            val result = runCatching {
+                hwMutex.withLock {
+                    // A cancelled owner cannot present the dialog. Finish the mutation and undo it
+                    // before releasing the hardware mutex, even if the ViewModel was cleared.
+                    withContext(NonCancellable) {
+                        applyBlock()
+                        if (!owner.isActive) revertBlock()
+                    }
+                }
+            }
+            if (!isActive) return@launch
             result.exceptionOrNull()?.let { exc ->
                 if (exc is CancellationException) throw exc
                 _ui.update { it.copy(busy = false, error = errMsg(exc, R.string.vm_err_apply_failed)) }
                 return@launch
             }
-            val snap = runCatching { repo.readTelemetry() }.getOrNull()
+            confirmDeadlineMs = SystemClock.elapsedRealtime() + 15_000L
             pendingRevert = revertBlock
             pendingOnConfirm = onConfirmed
             _ui.update {
                 it.copy(
                     busy = false,
-                    telemetry = snap ?: it.telemetry,
+                    message = null,
                     pendingConfirm = PendingVoltageConfirm(title, detail, secondsLeft = 15)
                 )
             }
             confirmJob?.cancel()
             confirmJob = viewModelScope.launch {
-                for (sec in 15 downTo 1) {
+                while (isActive) {
+                    val remaining = confirmDeadlineMs - SystemClock.elapsedRealtime()
+                    if (remaining <= 0) break
+                    val sec = ((remaining + 999) / 1000).toInt()
                     _ui.update { st -> st.copy(pendingConfirm = st.pendingConfirm?.copy(secondsLeft = sec)) }
-                    delay(1000L)
+                    delay(minOf(remaining, 1000L))
                 }
                 revertPendingConfirm(auto = true)
             }
@@ -979,6 +1052,10 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
 
     fun acceptPendingConfirm() {
         if (_ui.value.pendingConfirm == null) return
+        if (SystemClock.elapsedRealtime() >= confirmDeadlineMs) {
+            revertPendingConfirm(auto = false)
+            return
+        }
         confirmJob?.cancel()
         val onConfirmed = pendingOnConfirm
         pendingRevert = null
@@ -1032,14 +1109,47 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         applyGpuCurve()
     }
 
-    fun applyGpuCurve() = applyWith15sGuard(
-        title = str(R.string.vm_confirm_uv_title),
-        detail = str(R.string.vm_confirm_uv_detail),
-        applyBlock = { resolve(repo.applyGpuCurve()).also { syncFvmapWithKernel() } },
-        revertBlock = { resolve(repo.disableGpuMods()).also { syncFvmapWithKernel() } }
-    )
+    fun applyGpuCurve() = trialGpuCurve(null)
 
-    fun disableGpuMods() = runAction { resolve(repo.disableGpuMods()).also { syncFvmapWithKernel() } }
+    private fun trialGpuCurve(sweep: String?) {
+        val session = ProfileSession(repo)
+        applyWith15sGuard(
+            title = str(if (sweep == null) R.string.vm_confirm_uv_title else R.string.vm_confirm_sweep_title),
+            detail = str(if (sweep == null) R.string.vm_confirm_uv_detail else R.string.vm_confirm_sweep_detail),
+            applyBlock = {
+                val raw = sweep ?: repo.readCurvaText() ?: error(str(R.string.profiles_err_no_curve_export))
+                session.stage(raw)
+                syncFvmapWithKernel()
+                str(R.string.vm_confirm_uv_title)
+            },
+            revertBlock = { rollbackProfile(session) },
+            onConfirmed = {
+                withContext(NonCancellable) {
+                    try {
+                        session.confirmCurves(sweep)?.let { resolve(it) + bootCurveHint() }
+                    } finally {
+                        syncFvmapWithKernel()
+                        if (sweep != null) reloadCurvaPreview()
+                    }
+                }
+            }
+        )
+    }
+
+    private suspend fun rollbackProfile(session: ProfileSession): String = withContext(NonCancellable) {
+        try {
+            session.rollback()
+            str(R.string.profiles_restored)
+        } finally {
+            syncFvmapWithKernel()
+        }
+    }
+
+    fun disableGpuMods() = runAction {
+        withContext(NonCancellable) { ProfileSession(repo).stage(null) }
+        syncFvmapWithKernel()
+        str(R.string.core_repo_gpu_restored_stock)
+    }
 
     fun setBatterySlateMode(enabled: Boolean) = runAction { resolve(repo.setBatterySlateMode(enabled)) }
 
@@ -1078,8 +1188,9 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         if (pts.isEmpty() || index !in pts.indices) return
         val current = _ui.value.manualDeltas[domain]?.takeIf { it.size == pts.size }?.toMutableList()
             ?: pts.map { it.deltaSteps }.toMutableList()
+        val floorUv = if (domain == "G3D") HardwareSpec.gpuFloorUv(pts) else HardwareSpec.FLOOR_UV
         val origUv = pts[index].origUv
-        val floorDrop = ((origUv - HardwareSpec.FLOOR_UV) / HardwareSpec.STEP_UV).coerceAtLeast(0)
+        val floorDrop = ((origUv - floorUv) / HardwareSpec.STEP_UV).coerceAtLeast(0)
         val effectiveMaxDrop = minOf(maxDropCap, floorDrop, HardwareSpec.MAX_GPU_DROP_STEPS)
         val nextVal = (current[index] + deltaChange).coerceIn(-effectiveMaxDrop, 0)
         current[index] = nextVal
@@ -1091,8 +1202,9 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         if (pts.isEmpty()) return
         val current = _ui.value.manualDeltas[domain]?.takeIf { it.size == pts.size }?.toMutableList()
             ?: pts.map { it.deltaSteps }.toMutableList()
+        val floorUv = if (domain == "G3D") HardwareSpec.gpuFloorUv(pts) else HardwareSpec.FLOOR_UV
         for (i in pts.indices) {
-            val floorDrop = ((pts[i].origUv - HardwareSpec.FLOOR_UV) / HardwareSpec.STEP_UV).coerceAtLeast(0)
+            val floorDrop = ((pts[i].origUv - floorUv) / HardwareSpec.STEP_UV).coerceAtLeast(0)
             val effectiveMaxDrop = minOf(maxDropCap, floorDrop, HardwareSpec.MAX_GPU_DROP_STEPS)
             current[i] = (current[i] + deltaChange).coerceIn(-effectiveMaxDrop, 0)
         }
@@ -1106,7 +1218,9 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applyManualCurves() {
-        val deltas = _ui.value.manualDeltas
+        val state = _ui.value
+        val session = ProfileSession(repo)
+        val deltas = state.manualDeltas
         val activeDoms = deltas.filterValues { list -> list.any { it < 0 } }.keys
         if (activeDoms.isEmpty()) {
             _ui.update { it.copy(error = str(R.string.vm_err_manual_none)) }
@@ -1115,8 +1229,22 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         applyWith15sGuard(
             title = str(R.string.vm_confirm_manual_title),
             detail = str(R.string.vm_confirm_manual_detail, activeDoms.joinToString(", ")),
-            applyBlock = { resolve(repo.applyManualCurves(deltas)).also { refreshFvmapPoints() } },
-            revertBlock = { resolve(repo.revertManualCurves()).also { refreshFvmapPoints() } }
+            applyBlock = {
+                session.stageManual(state.fvmapPoints, deltas)
+                syncFvmapWithKernel()
+                str(R.string.vm_confirm_manual_title)
+            },
+            revertBlock = { rollbackProfile(session) },
+            onConfirmed = {
+                withContext(NonCancellable) {
+                    try {
+                        session.confirmCurves()
+                        null
+                    } finally {
+                        syncFvmapWithKernel()
+                    }
+                }
+            }
         )
     }
 
@@ -1127,11 +1255,12 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val deltas = _ui.value.manualDeltas["G3D"]?.takeIf { it.size == pts.size } ?: pts.map { it.deltaSteps }
+        val gpuFloor = HardwareSpec.gpuFloorUv(pts)
         val text = buildString {
             appendLine("# Curva G3D salva manualmente na aba Avançado")
             FvmapMath.fingerprintHeader(pts).takeIf { it.isNotEmpty() }?.let { appendLine(it) }
             pts.forEachIndexed { i, p ->
-                val targetUv = (p.origUv + deltas[i] * HardwareSpec.STEP_UV).coerceAtLeast(HardwareSpec.FLOOR_UV)
+                val targetUv = (p.origUv + deltas[i] * HardwareSpec.STEP_UV).coerceAtLeast(gpuFloor)
                 appendLine("$i ${p.rateKhz / 1000} $targetUv")
             }
         }
@@ -1173,7 +1302,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- GPU Auto-Sweep ---
 
-    fun startAutoSweep(runValidation: Boolean) {
+    fun startAutoSweep(runValidation: Boolean, phase2Only: Boolean = false) {
         val profile = ChipProfiles.current
         if (!profile.autoSweep) {
             _ui.update { it.copy(error = str(R.string.sweep_unavailable_chip, profile.name)) }
@@ -1182,14 +1311,23 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         if (!tryBeginHardwareOp()) return
         sweepJob?.cancel()
         sweepJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
             val prep = str(R.string.welcome_step_preparing)
+            val svcTitle = str(if (phase2Only) R.string.notif_title_revalidate else R.string.notif_title_sweep)
+            ExyVoltTaskService.start(ctx, svcTitle, prep, 0f, ::stopAutoSweep)
             _ui.update { it.copy(busy = false, sweep = AutoSweepProgress(running = true, phase = prep, phaseUi = CoreText.Raw(prep))) }
-            val result = runCatching {
-                hwMutex.withLock {
-                    sweepEngine.runFullAutoSweep(runValidation = runValidation) { progress ->
-                        _ui.update { it.copy(sweep = progress) }
+            val result = try {
+                runCatching {
+                    hwMutex.withLock {
+                        sweepEngine.runFullAutoSweep(runValidation = runValidation, phase2Only = phase2Only) { progress ->
+                            _ui.update { it.copy(sweep = progress) }
+                            val detail = resolve(progress.currentPointLabelUi).ifBlank { resolve(progress.phaseUi) }
+                            ExyVoltTaskService.update(ctx, svcTitle, detail, progress.progressFraction)
+                        }
                     }
                 }
+            } finally {
+                ExyVoltTaskService.stop(ctx)
             }
             result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             hwMutex.withLock { syncFvmapWithKernel() } // engine restores GPU to stock on completion
@@ -1259,14 +1397,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveSweepCurveAndApply() {
         val txt = _ui.value.sweep.recommendedCurvaText ?: return
-        applyWith15sGuard(
-            title = str(R.string.vm_confirm_sweep_title),
-            detail = str(R.string.vm_confirm_sweep_detail),
-            applyBlock = { resolve(repo.applyGpuCurve(txt)).also { syncFvmapWithKernel() } },
-            revertBlock = { resolve(repo.disableGpuMods()).also { syncFvmapWithKernel() } },
-            // Only write curva.txt after KEEP: reverting must not overwrite the previous curve.
-            onConfirmed = { resolve(repo.saveCustomCurva(txt)).also { reloadCurvaPreview() } + bootCurveHint() }
-        )
+        trialGpuCurve(txt)
     }
 
     private suspend fun bootCurveHint(): String {
@@ -1374,12 +1505,22 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         if (!tryBeginHardwareOp()) return
         calJob?.cancel()
         calJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
             val prep = str(R.string.vm_phase_preparing)
+            val svcTitle = str(R.string.notif_title_cal)
+            ExyVoltTaskService.start(ctx, svcTitle, prep, 0f, ::stopPowerCalibration)
             _ui.update { it.copy(busy = false, powerCalState = PowerCalState(running = true, phase = prep, phaseUi = CoreText.Raw(prep))) }
-            val result = runCatching {
-                hwMutex.withLock {
-                    calEngine.run(_ui.value.currentKernel) { st -> _ui.update { it.copy(powerCalState = st) } }
+            val result = try {
+                runCatching {
+                    hwMutex.withLock {
+                        calEngine.run(_ui.value.currentKernel) { st ->
+                            _ui.update { it.copy(powerCalState = st) }
+                            ExyVoltTaskService.update(ctx, svcTitle, resolve(st.phaseUi), st.progress)
+                        }
+                    }
                 }
+            } finally {
+                ExyVoltTaskService.stop(ctx)
             }
             result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             result.onSuccess { cal ->
@@ -1431,17 +1572,27 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         if (!tryBeginHardwareOp()) return
         dnaJob?.cancel()
         dnaJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
             val prep = str(R.string.vm_phase_preparing)
+            val svcTitle = str(R.string.notif_title_dna)
+            ExyVoltTaskService.start(ctx, svcTitle, prep, 0f, ::stopSiliconDna)
             _ui.update { it.copy(busy = false, dna = SiliconDnaState(running = true, phase = prep, phaseUi = CoreText.Raw(prep))) }
-            val result = runCatching {
-                hwMutex.withLock {
-                    try {
-                        dnaEngine.run(requestedKhz = requestedKhz) { st -> _ui.update { it.copy(dna = st) } }
-                    } finally {
-                        // Engine restores the GPU to its prior state; align Advanced drafts with it.
-                        withContext(NonCancellable) { syncFvmapWithKernel() }
+            val result = try {
+                runCatching {
+                    hwMutex.withLock {
+                        try {
+                            dnaEngine.run(requestedKhz = requestedKhz) { st ->
+                                _ui.update { it.copy(dna = st) }
+                                ExyVoltTaskService.update(ctx, svcTitle, resolve(st.phaseUi), st.progress)
+                            }
+                        } finally {
+                            // Engine restores the GPU to its prior state; align Advanced drafts with it.
+                            withContext(NonCancellable) { syncFvmapWithKernel() }
+                        }
                     }
                 }
+            } finally {
+                ExyVoltTaskService.stop(ctx)
             }
             result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             result.onSuccess {
@@ -1476,6 +1627,298 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // --- Silicon DNA Multi-Clock Efficiency Map ---
+
+    fun startEfficiencyMap() {
+        val src = _ui.value.curvaSource
+        if (src?.calibrated != true) {
+            _ui.update { it.copy(sweepSubTab = SweepSubTab.AUTO, message = str(R.string.vm_dna_need_sweep)) }
+            return
+        }
+        if (!tryBeginHardwareOp()) return
+        effMapJob?.cancel()
+        effMapJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val prep = str(R.string.vm_phase_preparing)
+            val svcTitle = str(R.string.notif_title_effmap)
+            ExyVoltTaskService.start(ctx, svcTitle, prep, 0f, ::stopEfficiencyMap)
+            _ui.update { it.copy(busy = false, effMap = EfficiencyMapState(running = true, phase = prep, phaseUi = CoreText.Raw(prep))) }
+            val result = try {
+                runCatching {
+                    hwMutex.withLock {
+                        try {
+                            dnaEngine.runEfficiencyMap { st ->
+                                _ui.update { it.copy(effMap = st) }
+                                ExyVoltTaskService.update(ctx, svcTitle, resolve(st.phaseUi).ifBlank { st.phase }, st.progress)
+                            }
+                        } finally {
+                            withContext(NonCancellable) { syncFvmapWithKernel() }
+                        }
+                    }
+                }
+            } finally {
+                ExyVoltTaskService.stop(ctx)
+            }
+            result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            result.onSuccess {
+                refreshNow()
+            }.onFailure { exc ->
+                val interrupted = str(R.string.vm_sweep_phase_interrupted)
+                _ui.update {
+                    it.copy(
+                        effMap = it.effMap.copy(running = false, phase = interrupted, phaseUi = CoreText.Raw(interrupted)),
+                        error = errMsg(exc, R.string.vm_dna_err)
+                    )
+                }
+            }
+        }
+    }
+
+    fun stopEfficiencyMap() {
+        val job = effMapJob ?: return
+        effMapJob = null
+        viewModelScope.launch {
+            val stopping = str(R.string.vm_dna_stopping)
+            _ui.update { it.copy(effMap = it.effMap.copy(phase = stopping, phaseUi = CoreText.Raw(stopping))) }
+            job.cancelAndJoin()
+            val cancelled = str(R.string.vm_dna_cancelled)
+            _ui.update {
+                it.copy(
+                    effMap = it.effMap.copy(running = false, phase = cancelled, phaseUi = CoreText.Raw(cancelled)),
+                    message = str(R.string.vm_dna_stopped)
+                )
+            }
+            refreshNow()
+        }
+    }
+
+    fun shareEfficiencyMapCard() {
+        val rep = _ui.value.effMap.report ?: return
+        if (_ui.value.busy) return
+        viewModelScope.launch {
+            _ui.update { it.copy(busy = true, error = null) }
+            val app = getApplication<Application>()
+            val profile = ChipProfiles.current
+            val fileName = ShareFileNames.pngFileName("EfficiencyMap", currentSocForFile())
+            val title = str(R.string.effmap_png_title)
+            val subtitle = "${profile.name} · ${profile.gpuName}"
+            val footer = "ExyVolt v${BuildConfig.VERSION_NAME}"
+            val inconclusiveText = str(R.string.effmap_png_inconclusive)
+            val unstableText = str(R.string.effmap_point_unstable)
+            runCatching {
+                val staged = withContext(Dispatchers.IO) {
+                    dnaEngine.renderEfficiencyMapPng(
+                        report = rep,
+                        outFile = ShareFiles.allocatePngFile(app, fileName),
+                        titleText = title,
+                        subtitleText = subtitle,
+                        footerLeft = footer,
+                        inconclusiveText = inconclusiveText,
+                        unstableText = unstableText, finish = reportFinish()
+                    )
+                }
+                if (_ui.value.rootGranted) {
+                    runSuspendCatching { repo.copyFileToPublicDownloads(staged, fileName) }
+                }
+                staged
+            }.onSuccess { staged ->
+                _ui.update { it.copy(busy = false) }
+                _shareEvents.trySend(
+                    SharePayload(
+                        file = staged,
+                        mimeType = ShareFiles.MIME_PNG,
+                        chooserTitle = str(R.string.share_png_chooser),
+                        subject = str(R.string.effmap_share_png_subject)
+                    )
+                )
+            }.onFailure { exc ->
+                if (exc is CancellationException) throw exc
+                _ui.update { it.copy(busy = false, error = errMsg(exc, R.string.vm_err_export_png)) }
+            }
+        }
+    }
+
+    fun shareEfficiencyMapLog() {
+        val rep = _ui.value.effMap.report ?: return
+        if (rep.analysisLog.isBlank()) return
+        shareTextLog(
+            kind = "efficiency-map",
+            content = rep.analysisLog,
+            subject = str(R.string.effmap_share_log_subject),
+            chooserTitle = str(R.string.share_log_chooser)
+        )
+    }
+
+    // --- Live Power CSV export ---
+
+    fun shareLivePowerCsv() {
+        val pts = _livePower.value.history
+        if (pts.isEmpty()) return
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val fileName = ShareFileNames.csvFileName("power", currentSocForFile())
+            runCatching {
+                val csv = withContext(Dispatchers.Default) { PowerHistory.toCsv(pts, ChipProfiles.current.label) }
+                withContext(Dispatchers.IO) { ShareFiles.stageCsvFile(app, fileName, csv) }
+            }.onSuccess { staged ->
+                _shareEvents.trySend(
+                    SharePayload(
+                        file = staged,
+                        mimeType = ShareFiles.MIME_CSV,
+                        chooserTitle = str(R.string.share_csv_chooser),
+                        subject = str(R.string.share_csv_subject)
+                    )
+                )
+            }.onFailure { exc ->
+                if (exc is CancellationException) throw exc
+                _ui.update { it.copy(error = errMsg(exc, R.string.vm_err_share)) }
+            }
+        }
+    }
+
+    // --- Named Tuning Profiles & Curve Export / Import ---
+
+    fun saveCurrentTuningProfile(name: String) {
+        val clean = TuningProfileStore.sanitizeName(name)
+        if (clean.isEmpty()) return
+        runAction {
+            val profile = ChipProfiles.current
+            val app = getApplication<Application>()
+            val tel = repo.readTelemetry()
+            val active = repo.liveCurves()
+            val live = active.filter { it.domain == "G3D" }
+            val curvaText = if (live.any { it.deltaSteps < 0 }) {
+                FvmapMath.activeCurveText(live).also { repo.requireUsableCurva(it, live) }
+            } else null
+            val gov = repo.readGpuGovernorInfo().subGovernor
+            val domains = repo.readClockDomains()
+            val updated = withContext(Dispatchers.IO) {
+                val requests = repo.profileClockRequests(domains)
+                val gpu = requests["G3D"]
+                val entry = TuningProfile(
+                    id = "p_${System.currentTimeMillis()}",
+                    name = clean,
+                    soc = profile.soc,
+                    curvaText = curvaText,
+                    cpuCurve = active.filter { it.domain != "G3D" },
+                    cpuGovernors = domains.filter { it.key in profile.policies && it.governor in it.availableGovernors }
+                        .associate { it.key to it.governor },
+                    gpuMinKhz = gpu?.minKhz,
+                    gpuMaxKhz = gpu?.maxKhz,
+                    gpuSubGov = gov?.ifBlank { null },
+                    cpuBounds = profile.policies.mapNotNull { policy ->
+                        requests[policy]?.let { policy to (it.minKhz to it.maxKhz) }
+                    }.toMap(),
+                    siopDisabled = tel.siopDisabled
+                )
+                TuningProfileStore.updateForSoc(app.filesDir, profile.soc) { entries ->
+                    entries.filterNot { it.name.equals(clean, ignoreCase = true) } + entry
+                }
+            }
+            _ui.update { it.copy(tuningProfiles = updated) }
+            str(R.string.profiles_msg_saved, clean)
+        }
+    }
+
+    fun deleteTuningProfile(id: String) = runAction {
+        val app = getApplication<Application>()
+        val updated = withContext(Dispatchers.IO) {
+            TuningProfileStore.updateForSoc(app.filesDir, ChipProfiles.current.soc) { entries ->
+                entries.filterNot { it.id == id }
+            }
+        }
+        _ui.update { it.copy(tuningProfiles = updated) }
+        str(R.string.profiles_msg_deleted)
+    }
+
+    fun applyStockProfile() = runAction {
+        withContext(NonCancellable) {
+            try {
+                ProfileSession(repo).resetToFactory()
+                str(R.string.profiles_msg_stock_applied)
+            } finally {
+                syncFvmapWithKernel()
+            }
+        }
+    }
+
+    fun applyTuningProfile(profile: TuningProfile, unlockCpu: Boolean) {
+        val chip = ChipProfiles.current
+        if (profile.soc != chip.soc || (profile.cpuBounds.keys + profile.cpuGovernors.keys).any { it !in chip.policies }) {
+            _ui.update { it.copy(error = str(R.string.core_profile_table_invalid)) }
+            return
+        }
+        val session = ProfileSession(repo)
+        applyWith15sGuard(
+            title = str(R.string.profiles_confirm_title, profile.name),
+            detail = str(R.string.profiles_confirm_detail),
+            applyBlock = {
+                session.stage(profile.curvaText, profile.cpuCurve, unlockCpu)
+                syncFvmapWithKernel()
+                str(R.string.profiles_confirm_title, profile.name)
+            },
+            revertBlock = { rollbackProfile(session) },
+            onConfirmed = {
+                withContext(NonCancellable) {
+                    try {
+                        session.confirm(profile)
+                        reloadCurvaPreview()
+                        syncSiopPending()
+                        str(R.string.profiles_msg_applied, profile.name)
+                    } finally {
+                        syncFvmapWithKernel()
+                    }
+                }
+            }
+        )
+    }
+
+    fun exportSavedCurve() {
+        viewModelScope.launch {
+            val raw = runSuspendCatching { repo.readCurvaText() }.getOrNull()
+            if (raw.isNullOrBlank()) {
+                _ui.update { it.copy(error = str(R.string.profiles_err_no_curve_export)) }
+                return@launch
+            }
+            val app = getApplication<Application>()
+            val fileName = ShareFileNames.curveFileName(currentSocForFile())
+            runCatching {
+                withContext(Dispatchers.IO) { ShareFiles.stageTextFile(app, fileName, raw) }
+            }.onSuccess { staged ->
+                _shareEvents.trySend(
+                    SharePayload(
+                        file = staged,
+                        mimeType = ShareFiles.MIME_TEXT,
+                        chooserTitle = str(R.string.profiles_share_curve_chooser),
+                        subject = str(R.string.profiles_share_curve_subject)
+                    )
+                )
+            }.onFailure { exc ->
+                if (exc is CancellationException) throw exc
+                _ui.update { it.copy(error = errMsg(exc, R.string.vm_err_share)) }
+            }
+        }
+    }
+
+    fun importCurve(uri: android.net.Uri) {
+        runAction {
+            val raw = withContext(Dispatchers.IO) {
+                runSuspendCatching {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                        val limit = 64 * 1024
+                        input.readNBytes(limit + 1).takeIf { it.size <= limit }?.toString(Charsets.UTF_8)
+                    }
+                }.getOrNull()
+            }
+            require(!raw.isNullOrBlank()) { str(R.string.profiles_err_import_read) }
+            val liveG3d = repo.readLiveFvmap().points.filter { it.domain == "G3D" }
+            val pts = repo.requireUsableCurva(raw, liveG3d)
+            repo.saveCustomCurva(raw)
+            reloadCurvaPreview()
+            str(R.string.profiles_msg_imported, pts.size)
+        }
+    }
+
     /** Renders the Silicon DNA PNG card, saves a best-effort public copy, and opens Sharesheet. */
     fun shareSiliconDnaCard() {
         val rep = _ui.value.dna.report ?: return
@@ -1487,7 +1930,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
             val fileName = ShareFileNames.pngFileName("SiliconDNA", currentSocForFile())
             runCatching {
                 val staged = withContext(Dispatchers.IO) {
-                    dnaEngine.renderCardPng(rep, ShareFiles.allocatePngFile(app, fileName), labels)
+                    dnaEngine.renderCardPng(rep, ShareFiles.allocatePngFile(app, fileName), labels, reportFinish())
                 }
                 val publicPath = if (_ui.value.rootGranted) {
                     runSuspendCatching { repo.copyFileToPublicDownloads(staged, fileName) }.getOrNull()
@@ -1526,7 +1969,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
             val fileName = ShareFileNames.pngFileName("SiliconQuality", rep.socId ?: currentSocForFile())
             runCatching {
                 val staged = withContext(Dispatchers.IO) {
-                    SiliconCardRenderer.renderPng(spec, ShareFiles.allocatePngFile(app, fileName))
+                    SiliconCardRenderer.renderPng(spec, ShareFiles.allocatePngFile(app, fileName), reportFinish())
                 }
                 if (_ui.value.rootGranted) {
                     runSuspendCatching { repo.copyFileToPublicDownloads(staged, fileName) }

@@ -34,7 +34,7 @@ Samsung Exynos kernels enforce strict `vermagic` and `CONFIG_MODVERSIONS` symbol
 - **`SiliconMath.kt`**: Parses `te_asv` outputs, decodes per-SoC `struct asv_tbl_info` fuse words (`EXYNOS_2600`, `EXYNOS_2400`, `EXYNOS_1580`) and ECT reference tables (`G3_ASVG_<v>`, `V<domain>`, and `M<domain>`), and cross-checks live `fvmap` against immutable debugfs boot OPP tables (`FvTrust.CLEAN / SHIFTED / ALTERED / UNVERIFIED`) so pre-existing boot UV never masquerades as stock silicon margin.
 - **`RailParser.kt`**: Parses both ESCA regulator table dumps (Exynos 2600, 1580) and ACPM `acpm_idle_data` voltage requests (Exynos 2400).
 - **`ClockRequests.kt`**: Tracks per-boot requested CPU/GPU min/max bounds (`clock_requests.txt`) and attributes kernel-imposed caps to thermal cooling devices (`thermal-cpufreq-*`, `thermal-gpufreq-0`) or system/QoS boosts.
-- **`SiopSync.kt`**: Manages `/data/data/com.sec.android.sdhms/ssrm.disable`, restarts SDHMS immediately so policy changes take effect without a full device reboot, and detects pending state by comparing file `mtime` with the running SDHMS process start time.
+- **`SiopSync.kt`** reads the owner-user SDHMS marker through the system mount at `/proc/1/root/data/data/com.sec.android.sdhms/ssrm.disable`. An app-scoped root shell can inherit a private `/data/data` mount, including through the `/data/user/0` alias. Never create the package directory. Before writing, compare it with the directory seen by the running SDHMS process. Verify the marker, service restart and final readback. The switch reflects the saved configuration. A marker newer than the service start time is pending.
 
 ## 2. Kernel Modules (`kmod/`)
 

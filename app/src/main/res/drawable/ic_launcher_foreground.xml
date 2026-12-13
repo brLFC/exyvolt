@@ -1,28 +1,8 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- ExyVolt: chip (Exynos) with bolt (volt). Adaptive 108dp canvas, artwork inside 66dp safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-
-    <!-- Chip pins (3 per side) -->
-    <path
-        android:fillColor="#FF2196F3"
-        android:pathData="M43.5,29h3v6h-3z M52.5,29h3v6h-3z M61.5,29h3v6h-3z
-            M43.5,73h3v6h-3z M52.5,73h3v6h-3z M61.5,73h3v6h-3z
-            M29,43.5h6v3h-6z M29,52.5h6v3h-6z M29,61.5h6v3h-6z
-            M73,43.5h6v3h-6z M73,52.5h6v3h-6z M73,61.5h6v3h-6z" />
-
-    <!-- Chip body: graphite with Exynos blue border -->
-    <path
-        android:fillColor="#FF161C28"
-        android:strokeColor="#FF2196F3"
-        android:strokeWidth="3"
-        android:pathData="M40,36h28a4,4 0,0 1,4 4v28a4,4 0,0 1,-4 4h-28a4,4 0,0 1,-4 -4v-28a4,4 0,0 1,4 -4z" />
-
-    <!-- Dry-ice lightning bolt -->
-    <path
-        android:fillColor="#FF7DD3FC"
-        android:pathData="M57.5,40L45,56.5h8.5L50,68L63.5,50.5h-8.5L57.5,40z" />
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#BD2519" android:fillType="evenOdd"
+        android:pathData="M54,30a24,24 0,1 1,0 48a24,24 0,1 1,0 -48z M51,34h6v16h-6z" />
+    <path android:strokeColor="#191A18" android:strokeWidth="2"
+        android:pathData="M54,22v6 M38,26.3l3,5.2 M26.3,38l5.2,3 M22,54h6 M70,26.3l-3,5.2 M81.7,38l-5.2,3 M86,54h-6" />
 </vector>

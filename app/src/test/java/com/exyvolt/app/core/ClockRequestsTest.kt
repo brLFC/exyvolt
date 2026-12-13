@@ -17,6 +17,15 @@ class ClockRequestsTest {
     )
 
     @Test
+    fun profilesPreserveRequestsDuringBoostAndCoolingAndSkipUnknownLimits() {
+        val domains = listOf(dom("policy9", 1500000, 2400000, primeFreqs), dom("G3D", 500000, 692000, gpuFreqs))
+        val requests = mapOf("policy9" to ClockRequests.Request(768000, 3801000))
+        assertEquals(requests, ClockRequests.forProfile(domains, requests))
+        assertTrue(ClockRequests.forProfile(domains, emptyMap()).isEmpty())
+        assertTrue(ClockRequests.forProfile(domains, mapOf("G3D" to ClockRequests.Request(500000, 999999))).isEmpty())
+    }
+
+    @Test
     fun encodeAndParseRoundTrip() {
         val map = mapOf("G3D" to ClockRequests.Request(226000, 692000), "policy9" to ClockRequests.Request(768000, 3801000))
         assertEquals(map, ClockRequests.parse(ClockRequests.encode("abc123", map), "abc123"))

@@ -61,6 +61,7 @@ class PowerCalibrationEngine(
     suspend fun run(kernel: String, onState: (PowerCalState) -> Unit): PowerCal = withContext(Dispatchers.IO) {
         fun progress(phase: String, p: Float, phaseUi: CoreText = CoreText.Raw(phase)) =
             onState(PowerCalState(running = true, phase = phase, progress = p.coerceIn(0f, 1f), phaseUi = phaseUi))
+        if (pendingFile.exists()) recoverInterrupted()
 
         progress("Conferindo bateria...", 0.01f, CoreText.Res(CoreTextKey.CAL_PHASE_CHECKING))
         FuelGaugeProbe.batteryProblemUi(shell, forDna = false)?.let { ui ->
@@ -88,8 +89,8 @@ class PowerCalibrationEngine(
             conditions.forEachIndexed { ci, cond ->
                 val label = PowerMath.SHORT_LABELS[cond.domain] ?: cond.domain
                 val limits = readLimits(cond)
+                persist(locked + limits)
                 locked += limits
-                persist(locked)
                 try {
                     applyLock(cond, limits)
                     delay(800L)
@@ -126,6 +127,7 @@ class PowerCalibrationEngine(
                 } finally {
                     withContext(NonCancellable) { if (unlock(limits)) locked -= limits }
                     persist(locked)
+                    requireRestored(locked.isEmpty())
                 }
             }
         } finally {
@@ -232,7 +234,9 @@ class PowerCalibrationEngine(
     }
 
     private suspend fun applyLock(c: Condition, l: Limits) {
-        val r = shell.exec("echo ${l.hwMin} > ${l.minFile}; echo ${c.khz} > ${l.maxFile}; echo ${c.khz} > ${l.minFile}")
+        ProbePolicy.assertWritablePath(l.minFile)
+        ProbePolicy.assertWritablePath(l.maxFile)
+        val r = shell.exec("echo ${l.hwMin} > ${l.minFile} && echo ${c.khz} > ${l.maxFile} && echo ${c.khz} > ${l.minFile}")
         coreRequire(
             r.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.CAL_ERR_CLUSTER_LOCK, c.domain, r.stderrText) },
@@ -243,26 +247,43 @@ class PowerCalibrationEngine(
     // Pending locks: persisted before locking and cleared on unlock. If the app dies mid-run
     // (e.g. swiped from recents), the next launch restores bounds via [recoverInterrupted].
     private val pendingFile: File get() = File(context.filesDir, PENDING_FILE)
+    private val bootHash by lazy { SweepCrash.readBootHash() }
+
+    private fun requireRestored(ok: Boolean) {
+        coreRequire(ok, { CoreText.Res(CoreTextKey.CAL_ERR_RESTORE) }) { "Clock recovery incomplete" }
+    }
 
     private fun persist(locked: List<Limits>) {
-        runCatching {
-            if (locked.isEmpty()) {
-                pendingFile.delete()
-            } else {
-                pendingFile.writeText(
-                    locked.joinToString("\n") { l -> listOf(l.dir, l.minKhz, l.maxKhz, l.hwMin, l.hwMax, l.minFile, l.maxFile, l.lockKhz).joinToString("|") }
-                )
-            }
+        if (locked.isEmpty()) {
+            requireRestored(!pendingFile.exists() || pendingFile.delete())
+        } else {
+            val header = bootHash?.let { "boot=$it\n" }.orEmpty()
+            pendingFile.writeAtomicText(header + locked.joinToString("\n") { l ->
+                listOf(l.dir, l.minKhz, l.maxKhz, l.hwMin, l.hwMax, l.minFile, l.maxFile, l.lockKhz).joinToString("|")
+            })
         }
     }
 
-    /** Recovers saved clock bounds if a previous calibration was killed mid-run; returns true if any lock existed. */
+    /** Keep unresolved entries for the next recovery attempt. */
     suspend fun recoverInterrupted(): Boolean = withContext(Dispatchers.IO) {
-        val f = pendingFile
-        if (!f.exists()) return@withContext false
-        val pending = runCatching { f.readLines() }.getOrDefault(emptyList()).mapNotNull(::parseLimits)
-        persist(pending.filterNot { unlock(it) })
-        pending.isNotEmpty()
+        if (!pendingFile.exists()) return@withContext false
+        val lines = pendingFile.readLines()
+        val header = lines.firstOrNull()?.takeIf { it.startsWith("boot=") }
+        if (header != null) {
+            requireRestored(bootHash != null)
+            if (header != "boot=$bootHash") {
+                // A reboot already cleared the lock. Never replay stale limits over a new boot.
+                persist(emptyList())
+                return@withContext false
+            }
+        }
+        val rows = if (header == null) lines else lines.drop(1)
+        val pending = rows.mapNotNull(::parseLimits)
+        requireRestored(pending.isNotEmpty() && pending.size == rows.size)
+        val remaining = pending.filterNot { unlock(it) }
+        persist(remaining)
+        requireRestored(remaining.isEmpty())
+        true
     }
 
     private fun parseLimits(line: String): Limits? {
@@ -271,8 +292,12 @@ class PowerCalibrationEngine(
         val n = p.subList(1, 5).map { it.toIntOrNull() ?: return null }
         val lock = p[7].toIntOrNull() ?: return null
         // Allow only known clock-limit sysfs paths: the file is app-private, but drives root writes.
-        val allowed = Regex("/sys/devices/system/cpu/cpufreq/policy\\d+/scaling_(min|max)_freq|" + Regex.escape(HardwareSpec.GPU_DEVFREQ_DIR) + "/(min|max)_freq")
-        if (!allowed.matches(p[5]) || !allowed.matches(p[6])) return null
+        val dir = p[0]
+        val gpu = dir == HardwareSpec.GPU_DEVFREQ_DIR
+        if (!gpu && ChipProfiles.current.policies.none { dir == "/sys/devices/system/cpu/cpufreq/$it" }) return null
+        val prefix = if (gpu) dir + "/" else dir + "/scaling_"
+        if (p[5] != prefix + "min_freq" || p[6] != prefix + "max_freq") return null
+        if (n[0] > n[1] || n[2] > n[3] || n.any { it < 0 } || lock <= 0) return null
         return Limits(p[0], n[0], n[1], n[2], n[3], p[5], p[6], lock)
     }
 
@@ -283,24 +308,36 @@ class PowerCalibrationEngine(
      * leave lockKhz before comparing and double-check after 0.2 s.
      */
     private suspend fun unlock(l: Limits): Boolean {
+        ProbePolicy.assertWritablePath(l.minFile)
+        ProbePolicy.assertWritablePath(l.maxFile)
         val gpu = l.dir == HardwareSpec.GPU_DEVFREQ_DIR
         // With a saved app request, restore it directly: thermal caps could hold effective below it
         // and the comparison below would otherwise leave the user limit at hwMax.
         val requested = repo.clockRequest(if (gpu) "G3D" else l.dir.substringAfterLast('/')) != null
         return shell.exec(
             """
+            (
+            failed=0
             settle() { i=0; while [ ${'$'}i -lt 20 ]; do read -r v < ${'$'}1; [ "${'$'}v" != "${l.lockKhz}" ] && return 0; sleep 0.05; i=${'$'}((i + 1)); done; return 0; }
-            echo ${if (gpu) 0 else l.hwMin} > ${l.minFile}
-            echo ${l.hwMax} > ${l.maxFile}
-            ${if (gpu) "echo ${l.hwMin} > ${l.minFile}" else ":"}
-            ${if (requested) "echo ${l.maxKhz} > ${l.maxFile}; echo ${l.minKhz} > ${l.minFile}" else ":"}
+            put() { echo "${'$'}1" > "${'$'}2" || failed=1; }
+            restore_bounds() {
+              if read -r v < ${l.maxFile} && [ -n "${'$'}v" ]; then
+                [ "${'$'}v" -gt ${l.maxKhz} ] && put ${l.maxKhz} ${l.maxFile}
+              else failed=1; fi
+              if read -r v < ${l.minFile} && [ -n "${'$'}v" ]; then
+                [ "${'$'}v" -lt ${l.minKhz} ] && put ${l.minKhz} ${l.minFile}
+              else failed=1; fi
+            }
+            put ${if (gpu) 0 else l.hwMin} ${l.minFile}
+            put ${l.hwMax} ${l.maxFile}
+            ${if (gpu) "put ${l.hwMin} ${l.minFile}" else ":"}
+            ${if (requested) "put ${l.maxKhz} ${l.maxFile}; put ${l.minKhz} ${l.minFile}" else ":"}
             settle ${l.maxFile}; settle ${l.minFile}
-            read -r v < ${l.maxFile}; [ -n "${'$'}v" ] && [ "${'$'}v" -gt ${l.maxKhz} ] && echo ${l.maxKhz} > ${l.maxFile}
-            read -r v < ${l.minFile}; [ -n "${'$'}v" ] && [ "${'$'}v" -lt ${l.minKhz} ] && echo ${l.minKhz} > ${l.minFile}
+            restore_bounds
             sleep 0.2
-            read -r v < ${l.maxFile}; [ -n "${'$'}v" ] && [ "${'$'}v" -gt ${l.maxKhz} ] && echo ${l.maxKhz} > ${l.maxFile}
-            read -r v < ${l.minFile}; [ -n "${'$'}v" ] && [ "${'$'}v" -lt ${l.minKhz} ] && echo ${l.minKhz} > ${l.minFile}
-            true
+            restore_bounds
+            [ "${'$'}failed" = 0 ]
+            )
             """.trimIndent()
         ).isSuccess
     }

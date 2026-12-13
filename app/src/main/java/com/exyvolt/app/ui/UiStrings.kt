@@ -294,6 +294,10 @@ internal fun CoreTextKey.stringRes(): Int = when (this) {
     CoreTextKey.REPO_CURVA_LEGACY -> R.string.core_repo_curva_legacy
     CoreTextKey.REPO_CURVA_NOT_FROM_SWEEP -> R.string.core_repo_curva_not_from_sweep
     CoreTextKey.REPO_CURVA_FINGERPRINT_MISMATCH -> R.string.core_repo_curva_fingerprint_mismatch
+    CoreTextKey.REPO_CPU_CURVE_PROTECTED -> R.string.core_repo_cpu_curve_protected
+    CoreTextKey.PROFILE_TABLE_INVALID -> R.string.core_profile_table_invalid
+    CoreTextKey.PROFILE_UNLOCK -> R.string.core_profile_unlock
+    CoreTextKey.PROFILE_RESTORE -> R.string.core_profile_restore
     CoreTextKey.REPO_CURVA_TABLE_UNREADABLE -> R.string.core_repo_curva_table_unreadable
     CoreTextKey.REPO_CURVA_APPLIED_GUARD -> R.string.core_repo_curva_applied_guard
     CoreTextKey.REPO_CURVA_INSMOD_GUARD_UNLOADED -> R.string.core_repo_curva_insmod_guard_unloaded
@@ -323,6 +327,7 @@ internal fun CoreTextKey.stringRes(): Int = when (this) {
     CoreTextKey.REPO_SLATE_ON -> R.string.core_repo_slate_on
     CoreTextKey.REPO_SLATE_OFF -> R.string.core_repo_slate_off
     CoreTextKey.REPO_SIOP_FAILED -> R.string.core_repo_siop_failed
+    CoreTextKey.SIOP_UNVERIFIED -> R.string.core_siop_unverified
     CoreTextKey.REPO_SHELL_NO_REPLY -> R.string.core_repo_shell_no_reply
     CoreTextKey.REPO_BATTERY_UNREADABLE -> R.string.core_repo_battery_unreadable
     CoreTextKey.REPO_BATTERY_MISSING_DIR -> R.string.core_repo_battery_missing_dir
@@ -422,6 +427,7 @@ internal fun CoreTextKey.stringRes(): Int = when (this) {
     CoreTextKey.DNA_PHASE_BLOCK_UV -> R.string.core_dna_phase_block_uv
     CoreTextKey.DNA_PHASE_BLOCK_STOCK -> R.string.core_dna_phase_block_stock
     CoreTextKey.DNA_PHASE_COOLING -> R.string.core_dna_phase_cooling
+    CoreTextKey.DNA_PHASE_COOLING_CLOCK -> R.string.core_dna_phase_cooling_clock
     CoreTextKey.DNA_PHASE_DONE -> R.string.core_dna_phase_done
     CoreTextKey.DNA_ERR_NO_DROP -> R.string.core_dna_err_no_drop
     CoreTextKey.DNA_ERR_CLOCK_UNAVAILABLE -> R.string.core_dna_err_clock_unavailable
@@ -443,6 +449,7 @@ internal fun CoreTextKey.stringRes(): Int = when (this) {
     CoreTextKey.CAL_ERR_FIT_FAILED -> R.string.core_cal_err_fit_failed
     CoreTextKey.CAL_ERR_CLUSTER_LIMITS -> R.string.core_cal_err_cluster_limits
     CoreTextKey.CAL_ERR_CLUSTER_LOCK -> R.string.core_cal_err_cluster_lock
+    CoreTextKey.CAL_ERR_RESTORE -> R.string.core_cal_err_restore
 
     CoreTextKey.KMI_SUMMARY_UNSUPPORTED -> R.string.core_kmi_summary_unsupported
     CoreTextKey.KMI_SUMMARY_READY -> R.string.core_kmi_summary_ready

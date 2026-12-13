@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,16 +22,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -41,7 +32,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.exyvolt.app.R
@@ -50,54 +40,11 @@ import com.exyvolt.app.ui.theme.LocalExyPalette
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Shared card title style used across the app (subtle, sans-serif, tracked). */
-internal val CardTitleStyle = TextStyle(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.4.sp)
+internal val CardTitleStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+    fontWeight = FontWeight.Bold, letterSpacing = .45.sp)
 
-/**
- * Frosted glass modifier: diagonal translucent fill (brighter top-left), diffuse upper glare,
- * thin specular sheen below the top edge, and gradient rim border.
- *
- * [highlighted] tints the glass with [tint]; [fill] and [rim] override fill/border for custom surfaces.
- */
-internal fun Modifier.glass(
-    pal: ExyPalette,
-    cornerRadius: Dp,
-    highlighted: Boolean = false,
-    tint: Color = pal.accent,
-    fill: List<Color>? = null,
-    rim: Brush? = null
-): Modifier {
-    val shape = RoundedCornerShape(cornerRadius)
-    val fillColors = fill ?: if (highlighted) listOf(pal.glassActiveTop, pal.glassActiveBottom) else listOf(pal.glassTop, pal.glassBottom)
-    val rimBrush = rim ?: Brush.linearGradient(
-        if (highlighted) listOf(pal.rimActive, pal.rimBright, pal.rimSoft) else listOf(pal.rimBright, pal.rimSoft, pal.rimSoft)
-    )
-    return this
-        .clip(shape)
-        .background(Brush.linearGradient(fillColors))
-        .drawBehind {
-            val w = size.width
-            val h = size.height
-            if (w <= 0f || h <= 0f) return@drawBehind
-            drawRect(Brush.verticalGradient(listOf(pal.glassGlare, Color.Transparent), endY = h * 0.5f), size = Size(w, h * 0.5f))
-            // Radius must always be > 0: Android's RadialGradient throws on radius 0.
-            if (highlighted) {
-                val c = Offset(w * 0.12f, 0f)
-                val r = w * 0.75f
-                drawCircle(Brush.radialGradient(listOf(tint.copy(alpha = 0.20f), Color.Transparent), center = c, radius = r), radius = r, center = c)
-            }
-            val inset = minOf(cornerRadius.toPx(), w / 4f)
-            val y = 1.5.dp.toPx()
-            drawLine(
-                brush = Brush.horizontalGradient(listOf(Color.Transparent, pal.glassSheen, Color.Transparent), startX = inset, endX = w - inset),
-                start = Offset(inset, y),
-                end = Offset(w - inset, y),
-                strokeWidth = 1.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-        }
-        .border(1.dp, rimBrush, shape)
-}
+internal fun Modifier.panelKey(pal: ExyPalette, selected: Boolean = false): Modifier =
+    background(pal.surfaceCore).border(1.dp, if (selected) pal.accent else pal.rimSoft)
 
 private const val THUMB_NONE = 0
 private const val THUMB_LO = 1
@@ -245,63 +192,21 @@ internal fun ClockRangeSlider(
             val xLo = xOf(loI)
             val xHi = xOf(hiI)
 
-            // Frosted track.
-            drawRoundRect(
-                color = pal.track,
-                topLeft = Offset(inset - trackH / 2, cy - trackH / 2),
-                size = Size(span + trackH, trackH),
-                cornerRadius = CornerRadius(trackH / 2)
-            )
-            // Selected range: diffuse glow underneath with gradient stroke on top.
-            val glowH = trackH * 3.2f
-            val activeBrush = if (xHi - xLo >= 1f) {
-                Brush.horizontalGradient(listOf(pal.accent, pal.accent2), startX = xLo, endX = xHi)
-            } else {
-                SolidColor(pal.accent2)
+            drawRect(pal.track, Offset(inset, cy - trackH / 2), Size(span, trackH))
+            drawRect(pal.accent, Offset(xLo, cy - trackH / 2), Size(xHi - xLo, trackH))
+            for (i in 0..last) {
+                val length = if (i % 5 == 0) 9.dp else 5.dp
+                drawLine(pal.inkMuted, Offset(xOf(i), cy - 5.dp.toPx()),
+                    Offset(xOf(i), cy - 5.dp.toPx() - length.toPx()), 1.dp.toPx())
             }
-            drawRoundRect(
-                brush = activeBrush,
-                alpha = 0.28f,
-                topLeft = Offset(xLo - trackH, cy - glowH / 2),
-                size = Size(xHi - xLo + 2 * trackH, glowH),
-                cornerRadius = CornerRadius(glowH / 2)
-            )
-            drawRoundRect(
-                brush = activeBrush,
-                topLeft = Offset(xLo - trackH / 2, cy - trackH / 2),
-                size = Size(xHi - xLo + trackH, trackH),
-                cornerRadius = CornerRadius(trackH / 2)
-            )
-            // Tick dot per table frequency (omitted if too dense).
-            if (last <= 40) {
-                val r = 1.3.dp.toPx()
-                for (i in 0..last) {
-                    drawCircle(
-                        color = if (i in loI..hiI) Color.White.copy(alpha = 0.6f) else pal.inkDim.copy(alpha = 0.7f),
-                        radius = r,
-                        center = Offset(xOf(i), cy)
-                    )
-                }
-            }
-            // Live clock indicator.
             if (curKhz > 0) {
                 val xc = inset + span * fractionalIndex(freqsKhz, curKhz) / last
-                drawCircle(pal.inkPrimary.copy(alpha = 0.22f), radius = 6.dp.toPx(), center = Offset(xc, cy))
-                drawCircle(Color.White, radius = 2.6.dp.toPx(), center = Offset(xc, cy))
+                drawCircle(pal.signal, 3.dp.toPx(), Offset(xc, cy + 11.dp.toPx()))
             }
-            // Glass thumbs.
             fun thumb(x: Float, isActive: Boolean) {
-                val r = (if (isActive) 12.5f else 11f).dp.toPx()
-                val c = Offset(x, cy)
-                if (isActive) drawCircle(pal.accent2.copy(alpha = 0.16f), radius = r * 1.9f, center = c)
-                drawCircle(Color.Black.copy(alpha = 0.30f), radius = r + 1.dp.toPx(), center = c + Offset(0f, 1.5.dp.toPx()))
-                drawCircle(
-                    brush = Brush.verticalGradient(listOf(Color(0xFFF4FAFF), Color(0xFFB4E0FF)), startY = cy - r, endY = cy + r),
-                    radius = r,
-                    center = c
-                )
-                drawCircle(Color.White.copy(alpha = 0.9f), radius = r, center = c, style = Stroke(1.dp.toPx()))
-                drawCircle(pal.accent, radius = r * 0.32f, center = c)
+                val r = 7.dp.toPx()
+                drawRect(if (isActive) pal.accent else pal.inkPrimary, Offset(x-r, cy-2*r), Size(2*r, 4*r))
+                drawLine(pal.surfaceCore, Offset(x, cy-r), Offset(x, cy+r), 1.dp.toPx())
             }
             thumb(xLo, active == THUMB_LO)
             thumb(xHi, active == THUMB_HI || active == THUMB_EITHER)

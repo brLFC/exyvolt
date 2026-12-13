@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#FF0E121B</color>
-    <!-- Matches app background tone (bgMid): avoids gray flash on startup -->
-    <color name="exy_window_bg">#FF080A10</color>
+    <color name="ic_launcher_background">#FFF6F5F0</color>
+    <color name="exy_window_bg">#FFE4E3DD</color>
 </resources>

@@ -117,7 +117,16 @@ class ChipProfileTest {
         assertEquals(e2600, ChipProfiles.forSoc("s5e9965"))
         assertEquals(e2400, ChipProfiles.forSoc(" S5E9945 "))
         assertNull(ChipProfiles.forSoc("s5e9955"))
+        assertNull(ChipProfiles.forSoc("s5e9925"))
         assertNull(ChipProfiles.forSoc(null))
+        // Upcoming Exynos chips are recognized read-only without pretending to have a kernel bundle.
+        val e2500 = ChipProfiles.upcomingForSoc("s5e9955")!!
+        assertEquals("Exynos 2500", e2500.name)
+        assertEquals("Xclipse 950", e2500.gpuName)
+        val e2200 = ChipProfiles.upcomingForSoc(" S5E9925 ")!!
+        assertEquals("Exynos 2200", e2200.name)
+        assertEquals("Xclipse 920", e2200.gpuName)
+        assertNull(ChipProfiles.upcomingForSoc("s5e9965"))
         // Without a device (JVM unit tests) the profile defaults to 2600, matching pre-profile behavior.
         assertEquals(e2600, ChipProfiles.current)
     }

@@ -345,4 +345,23 @@ class DnaMathTest {
         assertTrue(!DnaMath.isHighClock(1_025_000, 1_300_000))
         assertTrue(DnaMath.isHighClock(1_152_000, 1_300_000))
     }
+
+    @Test
+    fun pickEfficiencyMapClocksSelectsThreeWellSpacedDescendingPoints() {
+        val g3d = ChipProfiles.EXYNOS_2600.referenceG3d.reversed().mapIndexed { i, (mhz, uv) ->
+            FvPoint("G3D", i, mhz * 1000, uv, uv)
+        }
+        val steps = List(g3d.size) { -4 }
+        val opts = DnaMath.clockOptions(g3d, steps, ChipProfiles.EXYNOS_2600.gpuFreqsKhz.toSet())
+        val picked = DnaMath.pickEfficiencyMapClocks(opts)
+        assertEquals(3, picked.size)
+        // Descending order (High -> Mid -> Low) so the peak clock runs first while cold.
+        assertTrue(picked[0].khz > picked[1].khz && picked[1].khz > picked[2].khz)
+        assertEquals(opts.single { it.recommended }.khz, picked[1].khz)
+        // Edge cases: empty / 1..3 points return all descending without duplicates.
+        assertTrue(DnaMath.pickEfficiencyMapClocks(emptyList()).isEmpty())
+        val two = DnaMath.pickEfficiencyMapClocks(opts.take(2))
+        assertEquals(2, two.size)
+        assertTrue(two[0].khz > two[1].khz)
+    }
 }

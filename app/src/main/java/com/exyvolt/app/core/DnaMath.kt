@@ -521,4 +521,24 @@ object DnaMath {
         if (i < 0) return null
         return sorted.getOrNull(i - 1) ?: sorted.getOrNull(i + 1)
     }
+
+    /**
+     * Selects up to 3 representative lowered GPU clocks (High / Mid / Low) for Silicon DNA's
+     * multi-clock Efficiency Map, sorted descending (`High -> Mid -> Low`) so the hottest top
+     * clock runs first while the chassis is cold, followed by adaptive cooldowns into mid and low.
+     */
+    fun pickEfficiencyMapClocks(options: List<ClockOption>): List<ClockOption> {
+        if (options.size <= 3) return options.sortedByDescending { it.khz }
+        val desc = options.sortedByDescending { it.khz }
+        val maxKhz = desc.first().khz
+        val high = desc.first()
+        val mid = desc.firstOrNull { it.recommended && it.khz != high.khz }
+            ?: desc[desc.size / 2]
+        val lowFloor = (maxKhz * 0.35).toInt()
+        val lowCandidates = desc.filter { it.khz < mid.khz }
+        val low = lowCandidates.lastOrNull { it.khz >= lowFloor }
+            ?: lowCandidates.lastOrNull()
+            ?: desc.last()
+        return listOf(high, mid, low).distinctBy { it.khz }.sortedByDescending { it.khz }
+    }
 }

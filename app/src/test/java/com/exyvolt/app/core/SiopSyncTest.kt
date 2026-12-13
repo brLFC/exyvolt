@@ -32,8 +32,9 @@ class SiopSyncTest {
         assertTrue(SiopSync.restartScript(null).contains("kill \$o"))
         assertFalse(SiopSync.restartScript(null).contains("rm -f"))
         assertFalse(SiopSync.restartScript(null).contains("touch"))
-        assertTrue(SiopSync.restartScript(false).contains("rm -f \$F"))
-        assertTrue(SiopSync.restartScript(true).contains("touch \$F"))
+        assertTrue(SiopSync.restartScript(false).contains("rm -f \"\$F\""))
+        assertTrue(SiopSync.restartScript(true).contains("touch \"\$F\""))
+        assertTrue(SiopSync.restartScript(true).contains("chcon"))
     }
 
     @Test
@@ -100,6 +101,97 @@ class SiopSyncTest {
             assertFalse(f.exists())
             assertEquals("", on.oldPid)
             assertNull(on.siopLevel)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun systemViewIsSharedByTelemetryAndRestartAndOnlyOneMarkerIsWritable() {
+        val marker = HardwareSpec.SIOP_DISABLE_FILE
+        assertEquals("/proc/1/root/data/data/$pkg/ssrm.disable", marker)
+        ProbePolicy.assertWritablePath(marker)
+        listOf("$marker.bak", marker.substringBeforeLast('/'), "/data/user/0/$pkg/ssrm.disable").forEach {
+            assertTrue(runCatching { ProbePolicy.assertWritablePath(it) }.isFailure)
+        }
+        for (chip in ChipProfiles.ALL) {
+            val tick = TickScripts.telemetry(chip, false)
+            assertTrue(tick.contains(marker))
+            assertFalse(tick.contains("/data/user/0/$pkg"))
+        }
+        assertNull(SiopSync.disabled(null))
+        assertNull(SiopSync.disabled("?"))
+        assertEquals(false, SiopSync.disabled("0"))
+        assertEquals(true, SiopSync.disabled("1"))
+    }
+
+    @Test
+    fun missingDirectoryAndMismatchedServiceDoNotCreateFilesOrRestart() {
+        val dir = Files.createTempDirectory("isolated-siop").toFile()
+        try {
+            val isolated = File(dir, "isolated")
+            val target = File(isolated, "ssrm.disable")
+            val script = SiopSync.restartScript(true)
+                .replace(HardwareSpec.SIOP_DISABLE_FILE, target.path)
+                .replace("pidof $pkg", "echo 123")
+                .replace("kill \$o", "echo RESTARTED")
+                .replace("/proc/\$1/root\${D#/proc/1/root}", dir.path)
+            assertFalse(script.contains("mkdir"))
+            val read = SiopSync.syncScript().replace(HardwareSpec.SIOP_DISABLE_FILE, target.path)
+            assertEquals("SIOP_FILE=?", sh(read).second.trim())
+            assertTrue(sh(script).first != 0)
+            assertFalse(isolated.exists())
+            assertTrue(isolated.mkdir())
+            val (code, out) = sh(script)
+            assertTrue(code != 0)
+            assertFalse(out.contains("RESTARTED"))
+            assertFalse(target.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bothDirectionsPersistAcrossFreshShellsWithSimulatedService() {
+        val dir = Files.createTempDirectory("siop-flip").toFile()
+        try {
+            val file = File(dir, "ssrm.disable")
+            val pid = File(dir, "pid")
+            fun toggle(off: Boolean, killResult: String = "echo 456 > ${pid.path}"): Pair<Int, String> {
+                pid.writeText("123\n")
+                val script = SiopSync.restartScript(off)
+                    .replace(HardwareSpec.SIOP_DISABLE_FILE, file.path)
+                    .replace("/proc/\$1/root\${D#/proc/1/root}", dir.path)
+                    .replace("pidof $pkg", "cat ${pid.path}")
+                    .replace("kill \$o", killResult)
+                    .replace("chown system:system", ":")
+                    .replace("chcon u:object_r:system_app_data_file:s0", ":")
+                    .replace("/sys/class/power_supply/battery/siop_level", File(dir, "level").path)
+                assertFalse(script.contains("kill "))
+                assertFalse(script.contains("pidof"))
+                return sh(script)
+            }
+            fun readMarker() = sh(SiopSync.markerProbe.replace(HardwareSpec.SIOP_DISABLE_FILE, file.path) +
+                "\necho \"\$marker\"").second.trim()
+            File(dir, "level").writeText("100\n")
+            assertEquals("0", readMarker())
+            for (off in listOf(true, false)) {
+                val (code, output) = toggle(off)
+                assertEquals(output, 0, code)
+                val result = SiopSync.parseRestart(output)
+                assertTrue(output, result.verified(off))
+                assertFalse(result.verified(!off))
+                assertEquals(if (off) "1" else "0", readMarker())
+            }
+            val (failure, partial) = toggle(true, "false")
+            assertTrue(failure != 0)
+            assertFalse(SiopSync.parseRestart(partial).verified(true))
+            assertEquals("0", readMarker())
+            file.writeText("")
+            assertTrue(toggle(false, "false").first != 0)
+            assertEquals("1", readMarker())
+            assertFalse(SiopSync.parseRestart("FILE_OK=1\nOLD=123\nNEW=123\nHAS=1").verified(true))
+            assertFalse(SiopSync.parseRestart("FILE_OK=1\nOLD=123\nNEW=456").verified(false))
         } finally {
             dir.deleteRecursively()
         }

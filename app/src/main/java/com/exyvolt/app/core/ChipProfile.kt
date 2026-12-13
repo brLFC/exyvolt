@@ -289,10 +289,37 @@ object ChipProfiles {
 
     val ALL: List<ChipProfile> = listOf(EXYNOS_2600, EXYNOS_2400, EXYNOS_1580, EXYNOS_1480)
 
+    /**
+     * Recognized Exynos SoCs slated for porting whose kernel modules are not yet bundled.
+     * Kept strictly read-only on Welcome (never loads foreign `.ko` binaries) while greeting the
+     * user by exact SoC/GPU name and guiding one-tap sanitized Support Log capture.
+     */
+    data class UpcomingChip(
+        val soc: String,
+        val name: String,
+        val gpuName: String,
+        val expectedKmi: String
+    ) {
+        val label: String get() = "$name ($soc · $gpuName)"
+    }
+
+    val UPCOMING: List<UpcomingChip> = listOf(
+        UpcomingChip("s5e9955", "Exynos 2500", "Xclipse 950", "android15-6.6"),
+        UpcomingChip("s5e9925", "Exynos 2200", "Xclipse 920", "android12-5.10 / android14-6.1")
+    )
+
+    fun upcomingForSoc(soc: String?): UpcomingChip? {
+        val s = soc?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        return UPCOMING.firstOrNull { it.soc == s }
+    }
+
     fun forSoc(soc: String?): ChipProfile? {
         val s = soc?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
         return ALL.firstOrNull { it.soc == s }
     }
+
+    /** Raw lowercase SoC code from Android Build properties (even for unsupported/upcoming chips). */
+    fun detectedSocModel(): String? = detectSoc()?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
     /**
      * Profile for this device via ro.soc.model. Unknown chips fall back to 2600; on unsupported chips

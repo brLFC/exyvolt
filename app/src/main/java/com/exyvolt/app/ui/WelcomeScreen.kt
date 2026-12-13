@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.exyvolt.app.R
+import com.exyvolt.app.core.ChipProfiles
 import com.exyvolt.app.core.ExynosChips
 import com.exyvolt.app.core.KernelRepository.KernelModuleTest
 import com.exyvolt.app.core.ModuleOutput
@@ -69,18 +70,15 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp)
-            .dryIceFadeEdges(),
+            .padding(horizontal = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(top = 28.dp, bottom = 28.dp)
     ) {
+        item { RegistrationScale() }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                PixelGlacierGlyph(modifier = Modifier.size(32.dp), tint = pal.accent, centerTint = pal.accent2)
-                Column {
-                    Text("EXYVOLT", fontFamily = FontFamily.Monospace, fontSize = 11.sp, letterSpacing = 2.4.sp, color = pal.accent2)
-                    Text(stringResource(R.string.welcome_title), fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = pal.inkPrimary)
-                }
+            Column {
+                Text("EXYVOLT", fontFamily = FontFamily.Monospace, fontSize = 11.sp, letterSpacing = 2.4.sp, color = pal.accent2)
+                Text(stringResource(R.string.welcome_title), fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = pal.inkPrimary)
             }
         }
         item {
@@ -88,10 +86,10 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
                 if (state.busy || state.supportLogBusy) ActivityBar(color = pal.accent)
             }
         }
-        state.error?.let { err -> item { FrostedToast(err, pal.danger, vm::clearError) } }
+        state.error?.let { err -> item { StatusNotice(err, pal.danger, vm::clearError) } }
 
         item {
-            FrostedSurface(modifier = Modifier.fillMaxWidth(), highlighted = state.canEnterApp) {
+            Panel(modifier = Modifier.fillMaxWidth(), highlighted = state.canEnterApp) {
                 // 1 · Root
                 CheckLine(
                     n = 1,
@@ -110,20 +108,20 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
                             manager != null -> stringResource(R.string.welcome_root_hint_manager, manager.name)
                             else -> stringResource(R.string.welcome_root_hint_generic)
                         },
-                        fontSize = 11.5.sp,
-                        lineHeight = 15.sp,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
                         color = pal.inkMuted
                     )
                     Spacer(Modifier.height(6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        GlassMiniButton(
+                        PanelButton(
                             stringResource(if (manager != null && !manager.grantsInManager) R.string.action_grant else R.string.welcome_action_check_now),
                             pal.accent,
                             enabled = !state.busy,
                             onClick = vm::requestRootFromWelcome
                         )
                         if (manager != null) {
-                            GlassMiniButton(stringResource(R.string.welcome_action_open_manager, manager.name), pal.warn) {
+                            PanelButton(stringResource(R.string.welcome_action_open_manager, manager.name), pal.warn) {
                                 val intent = ctx.packageManager.getLaunchIntentForPackage(manager.pkg)
                                 val opened = intent != null && runCatching { ctx.startActivity(intent) }.isSuccess
                                 if (!opened) vm.showError(ctx.getString(R.string.welcome_err_open_manager, manager.name))
@@ -187,10 +185,13 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
 
         if (blocked) {
             item {
-                FrostedSurface(modifier = Modifier.fillMaxWidth()) {
+                Panel(modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.welcome_blocked_title), style = CardTitleStyle, color = pal.warn)
                     Spacer(Modifier.height(4.dp))
+                    val upcoming = remember { ChipProfiles.upcomingForSoc(ChipProfiles.detectedSocModel()) }
                     val why = when {
+                        unsupported != null && upcoming != null ->
+                            stringResource(R.string.welcome_blocked_upcoming, upcoming.label, upcoming.expectedKmi)
                         unsupported != null -> stringResource(R.string.welcome_blocked_unsupported, unsupported)
                         rejected.isNotEmpty() -> stringResource(
                             R.string.welcome_blocked_rejected,
@@ -211,17 +212,17 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
                     Text(
                         stringResource(R.string.welcome_support_hint),
                         fontSize = 11.sp,
-                        lineHeight = 15.sp,
+                        lineHeight = 18.sp,
                         color = pal.inkMuted
                     )
                     Spacer(Modifier.height(8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        GlassMiniButton(stringResource(R.string.welcome_btn_support_log), pal.accent2, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
+                        PanelButton(stringResource(R.string.welcome_btn_support_log), pal.accent2, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
                         if (skipped.isNotEmpty() && state.legacyGpuModules.isNotEmpty()) {
-                            GlassMiniButton(stringResource(R.string.welcome_btn_unload_retest), pal.warn, enabled = !state.busy && state.rootGranted, onClick = vm::unloadLegacyAndRetest)
+                            PanelButton(stringResource(R.string.welcome_btn_unload_retest), pal.warn, enabled = !state.busy && state.rootGranted, onClick = vm::unloadLegacyAndRetest)
                         }
                         if (unsupported == null) {
-                            GlassMiniButton(
+                            PanelButton(
                                 stringResource(if (state.testInterrupted) R.string.welcome_btn_test_again else R.string.welcome_btn_try_again),
                                 pal.accent,
                                 enabled = !state.busy && state.rootGranted,
@@ -235,7 +236,7 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
 
         if (validation && tests != null && !blocked) {
             item {
-                FrostedSurface(modifier = Modifier.fillMaxWidth(), highlighted = true) {
+                Panel(modifier = Modifier.fillMaxWidth(), highlighted = true) {
                     Text(stringResource(R.string.welcome_validation_title, chip.uppercase()), style = CardTitleStyle, color = pal.accent2)
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -260,13 +261,13 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
                     Text(
                         stringResource(R.string.welcome_validation_hint),
                         fontSize = 11.sp,
-                        lineHeight = 15.sp,
+                        lineHeight = 18.sp,
                         color = pal.inkMuted
                     )
                     Spacer(Modifier.height(8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        GlassMiniButton(stringResource(R.string.welcome_btn_support_log), pal.accent2, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
-                        GlassMiniButton(stringResource(R.string.welcome_btn_test_again), pal.accent, enabled = !state.busy && state.rootGranted, onClick = vm::runWelcomeAutoAdapt)
+                        PanelButton(stringResource(R.string.welcome_btn_support_log), pal.accent2, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
+                        PanelButton(stringResource(R.string.welcome_btn_test_again), pal.accent, enabled = !state.busy && state.rootGranted, onClick = vm::runWelcomeAutoAdapt)
                     }
                 }
             }
@@ -274,7 +275,7 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
 
         item {
             val enabled = state.canEnterApp || state.onboardingFromSettings
-            FrostedSurface(
+            Panel(
                 modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f),
                 highlighted = state.canEnterApp,
                 onClick = if (enabled) vm::completeOnboarding else null
@@ -306,9 +307,9 @@ internal fun WelcomeOnboardingScreen(state: KernelUiState, vm: KernelViewModel) 
 private fun CheckLine(n: Int, title: String, status: String, ok: Boolean) {
     val pal = LocalExyPalette.current
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (ok) "✓" else "$n", modifier = Modifier.width(22.dp), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = if (ok) pal.accent2 else pal.inkMuted)
+        Text(if (ok) "✓" else "$n", modifier = Modifier.width(22.dp), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = if (ok) pal.signal else pal.inkMuted)
         Text(title, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = pal.inkPrimary)
-        Text(status.uppercase(), fontFamily = FontFamily.Monospace, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (ok) pal.accent2 else pal.warn)
+        Text(status.uppercase(), fontFamily = FontFamily.Monospace, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (ok) pal.signal else pal.warn)
     }
 }
 
@@ -337,7 +338,7 @@ internal fun SupportLogDialog(
                 )
                 Text(
                     stringResource(R.string.support_dialog_meta, result.text.lines().size),
-                    fontSize = 11.5.sp,
+                    fontSize = 13.sp,
                     color = pal.inkMuted
                 )
             }

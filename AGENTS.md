@@ -91,5 +91,5 @@ All chip-specific paths, cluster topologies, GPU frequencies, current units, and
 
 ## 6. Roadmap
 
-- Achieve source parity for Exynos 2600 (`s5e9965`) kernel modules.
-- Add GitHub Actions CI (`assembleRelease` + unit tests) and GitHub Releases when opening the repository publicly.
+- Port Exynos 2500 (`s5e9955`) and Exynos 2200 (`s5e9925`) once hardware support logs and kernel headers are validated (see `docs/porting-exynos.md`).
+- Configure automated GitHub Releases when opening the repository publicly (`kmod/s5e9965/` source parity and GitHub Actions CI are already in place).

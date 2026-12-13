@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -49,7 +48,7 @@ import com.exyvolt.app.ui.theme.LocalExyPalette
 
 private fun degText(c: Double?): String = c?.let { "%.0f °C".format(it) } ?: "—"
 
-/** Dashboard: user-chosen cards in custom order; pencil icon in header toggles edit mode. */
+/** Dashboard: user-chosen cards in custom order; Edit in the header toggles edit mode. */
 @Composable
 internal fun InstrumentDashboard(state: KernelUiState, vm: KernelViewModel) {
     if (state.dashEditing) {
@@ -57,15 +56,19 @@ internal fun InstrumentDashboard(state: KernelUiState, vm: KernelViewModel) {
         return
     }
     val pal = LocalExyPalette.current
-    val rows = remember(state.dashCards) { DashLayout.rows(state.dashCards) }
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val singleColumn = config.screenWidthDp / config.fontScale < 350
+    val rows = remember(state.dashCards, singleColumn) {
+        if (singleColumn) state.dashCards.map { listOf(it) } else DashLayout.rows(state.dashCards)
+    }
     LazyColumn(
-        modifier = Modifier.fillMaxSize().dryIceFadeEdges(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 8.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (rows.isEmpty()) {
             item {
-                FrostedSurface(modifier = Modifier.fillMaxWidth(), onClick = vm::toggleDashEdit) {
+                Panel(modifier = Modifier.fillMaxWidth(), onClick = vm::toggleDashEdit) {
                     Text(stringResource(R.string.dash_empty_title), style = CardTitleStyle, color = pal.accent2)
                     Spacer(Modifier.height(4.dp))
                     Text(stringResource(R.string.dash_empty_body), fontSize = 12.sp, color = pal.inkMuted)
@@ -73,15 +76,14 @@ internal fun InstrumentDashboard(state: KernelUiState, vm: KernelViewModel) {
             }
         }
         items(rows, key = { r -> r.joinToString("+") { it.id } }) { row ->
-            if (row.size == 1 && !row[0].half) {
+            if (row.size == 1) {
                 DashCardView(row[0], state, vm, Modifier.fillMaxWidth())
             } else {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)
                 ) {
                     row.forEach { c -> DashCardView(c, state, vm, Modifier.weight(1f).fillMaxHeight()) }
-                    if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -98,7 +100,7 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
 
         DashCard.CPU_PRIME -> {
             val prime = t?.clusters?.lastOrNull()
-            FrostedMetricCell(
+            Readout(
                 stringResource(R.string.dash_header_prime),
                 prime?.curKhz?.toIntOrNull()?.let { "${it / 1000} MHz" } ?: "—",
                 t?.thermalsC?.get(ChipProfiles.current.prime.thermalZone)?.let { "%.1f °C".format(it) } ?: "—",
@@ -107,7 +109,7 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
             ) { vm.openClockDomain(ChipProfiles.current.prime.policy) }
         }
 
-        DashCard.POWER -> FrostedMetricCell(
+        DashCard.POWER -> Readout(
             stringResource(R.string.dash_header_power),
             t?.batteryPowerW?.let { "%.2f W".format(it) } ?: "—",
             "${t?.batteryPct ?: "-"}% · ${batteryStatusUi(t?.batteryStatus)}",
@@ -115,9 +117,16 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
             modifier
         ) { vm.openDiag(DiagSubTab.POWER) }
 
-        DashCard.SIOP -> FrostedSurface(modifier = modifier, cornerRadius = 18.dp) {
+        DashCard.SIOP -> Panel(modifier = modifier) {
             Text(stringResource(R.string.dash_header_thermal_charge), style = CardTitleStyle, color = pal.accent2)
-            SwitchLine(if (state.siopPending) stringResource(R.string.dash_siop_pending) else "SIOP", t?.siopDisabled != true, hw) { vm.setSiopEnabled(it) }
+            val disabled = t?.siopDisabled
+            if (disabled == null) {
+                Text(stringResource(if (t == null) R.string.siop_reading else R.string.siop_unavailable),
+                    fontSize = 12.sp, color = pal.inkMuted, modifier = Modifier.padding(vertical = 12.dp))
+            } else {
+                val label = if (disabled && state.siopPending) stringResource(R.string.dash_siop_pending) else "SIOP"
+                SwitchLine(label, !disabled, hw, vm::setSiopEnabled)
+            }
             SwitchLine(stringResource(R.string.dash_pause_charge), t?.batterySlateMode == true, hw) { vm.setBatterySlateMode(it) }
         }
 
@@ -134,7 +143,7 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
             ) { vm.openSweep(if (usable) SweepSubTab.ADVANCED else SweepSubTab.AUTO) }
         }
 
-        DashCard.POWER_BLOCKS -> PowerBlocksMiniCard(state, modifier) { vm.openDiag(DiagSubTab.POWER) }
+        DashCard.POWER_BLOCKS -> PowerBlocksMiniCard(state, vm, modifier) { vm.openDiag(DiagSubTab.POWER) }
 
         DashCard.TEMPS -> {
             val th = t?.thermalsC.orEmpty()
@@ -182,7 +191,7 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
             modifier
         ) { vm.selectTab(MainTab.SYSTEM) }
 
-        DashCard.CPU_CLUSTERS -> FrostedSurface(modifier = modifier, cornerRadius = 18.dp) {
+        DashCard.CPU_CLUSTERS -> Panel(modifier = modifier) {
             Text(stringResource(R.string.dash_header_clusters), style = CardTitleStyle, color = pal.accent2)
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -193,7 +202,7 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(androidx.compose.ui.graphics.RectangleShape)
                             .background(pal.track)
                             .clickable { vm.openClockDomain(c.spec.policy) }
                             .padding(vertical = 6.dp)
@@ -208,7 +217,7 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
 
         DashCard.SILICON -> {
             val rep = state.silicon
-            FrostedMetricCell(
+            Readout(
                 stringResource(R.string.dash_header_silicon),
                 rep?.overallMarginMv?.let { marginMvText(it) } ?: "—",
                 rep?.let { r -> stringResource(R.string.dash_silicon_domains, r.measuredDomains.size) + (r.asvTableVersion?.let { " · ASV v$it" } ?: "") }
@@ -220,7 +229,7 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
 
         DashCard.DNA -> {
             val rep = state.dna.report
-            FrostedMetricCell(
+            Readout(
                 stringResource(R.string.dash_header_dna),
                 rep?.let { dnaHeadlineUi(it) } ?: "—",
                 rep?.let { stringResource(R.string.dash_dna_blocks, it.lockMhz, it.blocksUsed, it.blocksTotal) }
@@ -239,11 +248,11 @@ private fun DashCardView(card: DashCard, state: KernelUiState, vm: KernelViewMod
 private fun GpuCurveCard(state: KernelUiState, vm: KernelViewModel, modifier: Modifier) {
     val t = state.telemetry
     val hasCurve = t?.gpuCurveActive == true
-    FrostedSurface(modifier = modifier, highlighted = hasCurve) {
+    Panel(modifier = modifier, highlighted = hasCurve) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val usable = curveUsable(state)
             SiliconOscilloscope(
@@ -273,7 +282,7 @@ private fun SwitchLine(label: String, checked: Boolean, enabled: Boolean, onChan
     val pal = LocalExyPalette.current
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, fontSize = 12.sp, color = pal.inkPrimary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        DryIceSwitch(checked = checked, enabled = enabled, onCheckedChange = onChange)
+        InstrumentSwitch(checked = checked, enabled = enabled, onCheckedChange = onChange)
     }
 }
 
@@ -281,7 +290,7 @@ private fun SwitchLine(label: String, checked: Boolean, enabled: Boolean, onChan
 @Composable
 private fun MiniStatCard(title: String, accent: Color, lines: List<Pair<String, String>>, modifier: Modifier, onClick: () -> Unit) {
     val pal = LocalExyPalette.current
-    FrostedSurface(modifier = modifier, cornerRadius = 18.dp, onClick = onClick) {
+    Panel(modifier = modifier, onClick = onClick) {
         Text(title, style = CardTitleStyle, color = accent, maxLines = 1)
         Spacer(Modifier.height(4.dp))
         lines.forEach { (k, v) ->
@@ -297,15 +306,16 @@ private fun MiniStatCard(title: String, accent: Color, lines: List<Pair<String, 
 @Composable
 private fun ShortcutsCard(state: KernelUiState, vm: KernelViewModel, modifier: Modifier) {
     val pal = LocalExyPalette.current
-    FrostedSurface(modifier = modifier, cornerRadius = 18.dp) {
+    Panel(modifier = modifier) {
         Text(stringResource(R.string.dash_header_shortcuts), style = CardTitleStyle, color = pal.accent2)
         Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            GlassMiniButton(stringResource(R.string.subtab_auto_sweep), pal.accent2) { vm.openSweep(SweepSubTab.AUTO) }
-            GlassMiniButton(stringResource(R.string.subtab_advanced), pal.accent) { vm.openSweep(SweepSubTab.ADVANCED) }
-            GlassMiniButton(stringResource(R.string.subtab_silicon), pal.accent) { vm.openDiag(DiagSubTab.SILICON) }
-            GlassMiniButton(stringResource(R.string.dash_shortcut_clocks), pal.inkPrimary) { vm.selectTab(MainTab.SYSTEM) }
-            GlassMiniButton(stringResource(R.string.dash_shortcut_support_log), pal.inkMuted, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
+            PanelButton(stringResource(R.string.subtab_auto_sweep), pal.accent2) { vm.openSweep(SweepSubTab.AUTO) }
+            PanelButton(stringResource(R.string.subtab_profiles), pal.accent) { vm.selectTab(MainTab.PROFILES) }
+            PanelButton(stringResource(R.string.subtab_advanced), pal.accent) { vm.openSweep(SweepSubTab.ADVANCED) }
+            PanelButton(stringResource(R.string.subtab_silicon), pal.accent) { vm.openDiag(DiagSubTab.SILICON) }
+            PanelButton(stringResource(R.string.dash_shortcut_clocks), pal.inkPrimary) { vm.selectTab(MainTab.SYSTEM) }
+            PanelButton(stringResource(R.string.dash_shortcut_support_log), pal.inkMuted, enabled = !state.supportLogBusy, onClick = vm::generateSupportLog)
         }
     }
 }
@@ -319,7 +329,7 @@ private fun DashEditor(state: KernelUiState, vm: KernelViewModel) {
     val cards = state.dashCards
     val available = DashLayout.available(cards)
     LazyColumn(
-        modifier = Modifier.fillMaxSize().dryIceFadeEdges(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 8.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -332,7 +342,7 @@ private fun DashEditor(state: KernelUiState, vm: KernelViewModel) {
             )
         }
         itemsIndexed(cards, key = { _, c -> c.id }) { i, c ->
-            FrostedSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+            Panel(modifier = Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(stringResource(c.titleRes), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = pal.inkPrimary)
@@ -358,15 +368,15 @@ private fun DashEditor(state: KernelUiState, vm: KernelViewModel) {
                 Text(stringResource(R.string.dash_editor_all_added), fontSize = 11.5.sp, color = pal.inkDim, modifier = Modifier.padding(horizontal = 4.dp))
             } else {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    available.forEach { c -> GlassMiniButton("+ ${stringResource(c.titleRes)}", pal.accent) { vm.addDashCard(c) } }
+                    available.forEach { c -> PanelButton("+ ${stringResource(c.titleRes)}", pal.accent) { vm.addDashCard(c) } }
                 }
             }
         }
         item {
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassMiniButton(stringResource(R.string.dash_editor_reset), pal.inkMuted, onClick = vm::resetDash)
-                GlassMiniButton(stringResource(R.string.action_done), pal.accent2, onClick = vm::toggleDashEdit)
+                PanelButton(stringResource(R.string.dash_editor_reset), pal.inkMuted, onClick = vm::resetDash)
+                PanelButton(stringResource(R.string.action_done), pal.accent2, onClick = vm::toggleDashEdit)
             }
         }
     }
@@ -382,7 +392,7 @@ private fun EditIcon(icon: ImageVector, label: String, enabled: Boolean = true, 
             .padding(start = 6.dp)
             .size(36.dp)
             .alpha(if (enabled) 1f else 0.3f)
-            .glass(pal, 12.dp)
+            .panelKey(pal)
             .clickable(enabled = enabled) { view.hapticTick(); onClick() }
     ) {
         Icon(icon, contentDescription = label, tint = tint ?: pal.inkPrimary, modifier = Modifier.size(18.dp))

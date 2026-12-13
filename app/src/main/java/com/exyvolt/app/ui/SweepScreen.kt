@@ -22,10 +22,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
@@ -38,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -61,13 +61,14 @@ import java.util.Locale
 @Composable
 internal fun InstrumentSweep(state: KernelUiState, vm: KernelViewModel) {
     Column(modifier = Modifier.fillMaxSize()) {
-        FrostedSegmentedRow(
+        SegmentSelector(
             items = SweepSubTab.entries.map { stringResource(it.labelRes) },
             selectedIndex = state.sweepSubTab.ordinal,
             onSelect = { vm.selectSweepSubTab(SweepSubTab.entries[it]) }
         )
         Spacer(Modifier.height(6.dp))
         Box(modifier = Modifier.weight(1f)) {
+            val panes = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
             AnimatedContent(
                 targetState = state.sweepSubTab,
                 transitionSpec = {
@@ -76,41 +77,52 @@ internal fun InstrumentSweep(state: KernelUiState, vm: KernelViewModel) {
                 },
                 label = "sweepSubAnim"
             ) { sub ->
-                when (sub) {
-                    SweepSubTab.AUTO -> AutoSweepFrostedPane(state.sweep, state.canMutateHardware, state.sweepInterruption, state.sweepCaps, vm) {
-                        val g3dStock = remember(state.fvmapPoints, state.factoryG3d) {
-                            state.fvmapPoints.filter { it.domain == "G3D" }.ifEmpty { state.factoryG3d }
-                        }
-                        val availGpuKhz = remember(state.clockDomains) {
-                            state.clockDomains.firstOrNull { it.key == "G3D" }
-                                ?.availableFreqsKhz?.takeIf { it.isNotEmpty() }?.toSet()
-                                ?: ChipProfiles.current.gpuFreqsKhz.toSet()
-                        }
-                        val dnaClockOptions = remember(g3dStock, state.curvaPoints, availGpuKhz) {
-                            DnaMath.clockOptionsFromCurve(g3dStock, state.curvaPoints, availGpuKhz)
-                        }
-                        SiliconDnaCard(
-                            dna = state.dna,
+                panes.SaveableStateProvider(sub.name) {
+                    val hasSavedCurve = curveUsable(state)
+                    when (sub) {
+                        SweepSubTab.AUTO -> AutoSweepPane(
+                            sw = state.sweep,
                             hw = state.canMutateHardware,
-                            usable = curveUsable(state),
-                            charging = state.telemetry?.batteryStatus?.trim() in setOf("Charging", "Full"),
-                            siopOn = state.telemetry?.siopDisabled != true,
-                            railsAvailable = state.railsAvailable,
+                            hasSavedCurve = hasSavedCurve,
+                            interruption = state.sweepInterruption,
+                            caps = state.sweepCaps,
+                            vm = vm
+                        ) {
+                            val g3dStock = remember(state.fvmapPoints, state.factoryG3d) {
+                                state.fvmapPoints.filter { it.domain == "G3D" }.ifEmpty { state.factoryG3d }
+                            }
+                            val availGpuKhz = remember(state.clockDomains) {
+                                state.clockDomains.firstOrNull { it.key == "G3D" }
+                                    ?.availableFreqsKhz?.takeIf { it.isNotEmpty() }?.toSet()
+                                    ?: ChipProfiles.current.gpuFreqsKhz.toSet()
+                            }
+                            val dnaClockOptions = remember(g3dStock, state.curvaPoints, availGpuKhz) {
+                                DnaMath.clockOptionsFromCurve(g3dStock, state.curvaPoints, availGpuKhz)
+                            }
+                            SiliconDnaCard(
+                                dna = state.dna,
+                                effMap = state.effMap,
+                                hw = state.canMutateHardware,
+                                usable = hasSavedCurve,
+                                charging = state.telemetry?.batteryStatus?.trim() in setOf("Charging", "Full"),
+                                siopOn = state.telemetry?.siopDisabled != true,
+                                railsAvailable = state.railsAvailable,
+                                busy = state.busy,
+                                clockOptions = dnaClockOptions,
+                                selectedKhz = state.selectedDnaKhz,
+                                vm = vm
+                            )
+                        }
+                        SweepSubTab.ADVANCED -> AdvancedVoltagePane(
+                            manualDomain = state.manualDomain,
+                            fvmapPoints = state.fvmapPoints,
+                            manualDeltas = state.manualDeltas,
+                            fvmapStatus = state.fvmapStatus,
                             busy = state.busy,
-                            clockOptions = dnaClockOptions,
-                            selectedKhz = state.selectedDnaKhz,
+                            hw = state.canMutateHardware,
                             vm = vm
                         )
                     }
-                    SweepSubTab.ADVANCED -> AdvancedVoltagePane(
-                        manualDomain = state.manualDomain,
-                        fvmapPoints = state.fvmapPoints,
-                        manualDeltas = state.manualDeltas,
-                        fvmapStatus = state.fvmapStatus,
-                        busy = state.busy,
-                        hw = state.canMutateHardware,
-                        vm = vm
-                    )
                 }
             }
         }
@@ -124,9 +136,10 @@ internal fun InstrumentSweep(state: KernelUiState, vm: KernelViewModel) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AutoSweepFrostedPane(
+internal fun AutoSweepPane(
     sw: AutoSweepProgress,
     hw: Boolean,
+    hasSavedCurve: Boolean,
     interruption: SweepCrash.Interruption?,
     caps: Map<Int, Int>,
     vm: KernelViewModel,
@@ -154,14 +167,14 @@ internal fun AutoSweepFrostedPane(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .dryIceFadeEdges()
+
             .verticalScroll(rememberScrollState())
             .padding(top = 8.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         interruption?.let { intr ->
             val intrShareSubject = stringResource(R.string.sweep_interrupted_share_subject)
-            FrostedSurface(modifier = Modifier.fillMaxWidth()) {
+            Panel(modifier = Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.sweep_interrupted_title), style = CardTitleStyle, color = pal.warn)
                     intr.atMs?.let { ms ->
@@ -176,7 +189,7 @@ internal fun AutoSweepFrostedPane(
                 Text(stringResource(R.string.sweep_interrupted_log_hint), fontSize = 10.5.sp, color = pal.inkDim)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    GlassMiniButton(stringResource(R.string.action_share_log), pal.accent2) {
+                    PanelButton(stringResource(R.string.action_share_log), pal.accent2) {
                         vm.shareTextLog(
                             kind = "sweep-interrupted",
                             content = intr.report,
@@ -184,14 +197,14 @@ internal fun AutoSweepFrostedPane(
                             chooserTitle = shareLogChooser
                         )
                     }
-                    GlassMiniButton(stringResource(R.string.sweep_btn_dismiss), pal.inkMuted, onClick = vm::dismissSweepInterruption)
+                    PanelButton(stringResource(R.string.sweep_btn_dismiss), pal.inkMuted, onClick = vm::dismissSweepInterruption)
                 }
             }
         }
 
-        FrostedSurface(modifier = Modifier.fillMaxWidth(), highlighted = sw.running) {
+        Panel(modifier = Modifier.fillMaxWidth(), highlighted = sw.running) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.sweep_card_title), style = CardTitleStyle, color = pal.accent2)
+                Text(stringResource(R.string.sweep_card_title), modifier = Modifier.weight(1f), style = CardTitleStyle, color = pal.accent2)
                 InfoChip(expanded = showInfo) { showInfo = !showInfo }
             }
             InfoBubbleSection(
@@ -200,13 +213,25 @@ internal fun AutoSweepFrostedPane(
                 expanded = showInfo,
                 onClose = { showInfo = false }
             )
+            if (sweepOnChip && !sw.running) {
+                if (sw.results.isEmpty()) {
+                    Text(stringResource(R.string.sweep_empty_hint), fontSize = 13.sp,
+                        lineHeight = 18.sp, color = pal.inkMuted)
+                    Spacer(Modifier.height(6.dp))
+                }
+                Text(stringResource(R.string.sweep_warning), fontSize = 13.sp, color = pal.warn)
+            }
             if (!sweepOnChip) {
                 Spacer(Modifier.height(4.dp))
                 Text(stringResource(R.string.sweep_unavailable_chip, profile.name), fontSize = 11.5.sp, color = pal.warn)
             }
             Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = includeValidation, enabled = !sw.running, onCheckedChange = { includeValidation = it })
+            Row(Modifier.fillMaxWidth().toggleable(
+                value = includeValidation, enabled = !sw.running, role = androidx.compose.ui.semantics.Role.Checkbox,
+                onValueChange = { includeValidation = it }
+            ).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = includeValidation, enabled = !sw.running, onCheckedChange = null)
+                Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.sweep_checkbox_phase2), fontSize = 12.sp, color = pal.inkPrimary)
             }
             if (caps.isNotEmpty() && !sw.running) {
@@ -222,7 +247,7 @@ internal fun AutoSweepFrostedPane(
                         color = pal.warn,
                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
-                    GlassMiniButton(stringResource(R.string.sweep_btn_forget), pal.inkMuted, onClick = vm::forgetSweepCaps)
+                    PanelButton(stringResource(R.string.sweep_btn_forget), pal.inkMuted, onClick = vm::forgetSweepCaps)
                 }
             }
             if (sw.running || sw.progressFraction > 0f) {
@@ -240,22 +265,27 @@ internal fun AutoSweepFrostedPane(
             Spacer(Modifier.height(8.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 if (!sw.running) {
-                    GlassMiniButton(stringResource(R.string.action_start), pal.accent2, enabled = hw && sweepOnChip) { vm.startAutoSweep(includeValidation) }
+                    PanelButton(stringResource(R.string.action_start), pal.accent2, enabled = hw && sweepOnChip) { vm.startAutoSweep(includeValidation) }
+                    if (hasSavedCurve && sweepOnChip) {
+                        PanelButton(stringResource(R.string.sweep_btn_revalidate), pal.accent, enabled = hw) {
+                            vm.startAutoSweep(runValidation = true, phase2Only = true)
+                        }
+                    }
                 } else {
-                    GlassMiniButton(stringResource(R.string.action_stop), pal.danger, onClick = vm::stopAutoSweep)
+                    PanelButton(stringResource(R.string.action_stop), pal.danger, onClick = vm::stopAutoSweep)
                 }
                 if (!sw.running && sw.recommendedCurvaText != null) {
-                    GlassMiniButton(stringResource(R.string.sweep_btn_apply_uv), pal.accent, enabled = hw, onClick = vm::saveSweepCurveAndApply)
+                    PanelButton(stringResource(R.string.sweep_btn_apply_uv), pal.accent, enabled = hw, onClick = vm::saveSweepCurveAndApply)
                 }
                 if (sw.logLines.isNotEmpty()) {
-                    GlassMiniButton(stringResource(R.string.action_share_log), pal.inkPrimary, onClick = shareLog)
-                    GlassMiniButton(stringResource(R.string.sweep_btn_view_log), pal.inkMuted) { showLogModal = true }
+                    PanelButton(stringResource(R.string.action_share_log), pal.inkPrimary, onClick = shareLog)
+                    PanelButton(stringResource(R.string.sweep_btn_view_log), pal.inkMuted) { showLogModal = true }
                 }
             }
         }
 
         if (sw.results.isNotEmpty()) {
-            FrostedSurface(modifier = Modifier.fillMaxWidth()) {
+            Panel(modifier = Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(stringResource(R.string.sweep_result_title, sw.results.size), style = CardTitleStyle, color = pal.inkMuted)
                     Text(stringResource(R.string.sweep_result_unit), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim)
@@ -266,7 +296,7 @@ internal fun AutoSweepFrostedPane(
                         rowItems.forEach { r ->
                             val failed = r.failedRender
                             Row(
-                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(pal.track).padding(horizontal = 8.dp, vertical = 5.dp),
+                                modifier = Modifier.weight(1f).clip(androidx.compose.ui.graphics.RectangleShape).background(pal.track).padding(horizontal = 8.dp, vertical = 5.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -293,14 +323,6 @@ internal fun AutoSweepFrostedPane(
                     if (sw.results.any { it.failedRender }) LegendDot(stringResource(R.string.sweep_legend_reverted), pal.warn)
                 }
             }
-        } else {
-            FrostedSurface(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    stringResource(R.string.sweep_empty_hint),
-                    fontSize = 12.sp,
-                    color = pal.inkMuted
-                )
-            }
         }
 
         // After measuring the curve: how much power it actually saves via the battery coulomb counter.
@@ -312,13 +334,13 @@ internal fun AutoSweepFrostedPane(
     } else {
         stringResource(R.string.sweep_log_modal_subtitle)
     }
-    DryIceMorphOverlay(
+    InstrumentOverlay(
         visible = showLogModal,
         title = stringResource(R.string.sweep_log_modal_title),
         subtitle = liveModalSub,
         onDismiss = { showLogModal = false },
         actions = {
-            GlassMiniButton(stringResource(R.string.action_share_log), pal.accent2, onClick = shareLog)
+            PanelButton(stringResource(R.string.action_share_log), pal.accent2, onClick = shareLog)
         }
     ) {
         val logScroll = rememberScrollState()
@@ -336,14 +358,14 @@ internal fun AutoSweepFrostedPane(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 240.dp, max = 460.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0x9905080F))
-                .border(1.dp, pal.rimSoft, RoundedCornerShape(14.dp))
+                .clip(androidx.compose.ui.graphics.RectangleShape)
+                .background(pal.bgMid)
+                .border(1.dp, pal.rimSoft, androidx.compose.ui.graphics.RectangleShape)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .dryIceFadeEdges()
+
                     .verticalScroll(logScroll)
                     .padding(horizontal = 10.dp, vertical = 10.dp)
             ) {
@@ -396,33 +418,34 @@ internal fun AdvancedVoltagePane(
     val anyNegative = manualDeltas.values.any { list -> list.any { it < 0 } }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().dryIceFadeEdges(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 8.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            FrostedSegmentedRow(
+            SegmentSelector(
                 items = domains.map { it.second },
                 selectedIndex = domains.indexOfFirst { it.first == dom }.coerceAtLeast(0),
                 onSelect = { vm.selectManualDomain(domains[it].first) }
             )
         }
         item {
-            FrostedSurface(modifier = Modifier.fillMaxWidth(), highlighted = modifiedCount > 0) {
+            Panel(modifier = Modifier.fillMaxWidth(), highlighted = modifiedCount > 0) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             stringResource(R.string.adv_header, dom, modifiedCount, pts.size),
+                            modifier = Modifier.weight(1f),
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 10.sp,
-                            letterSpacing = 1.2.sp,
+                            fontSize = 12.sp,
+                            letterSpacing = .3.sp,
                             color = if (isCpu) pal.warn else pal.accent2
                         )
                         InfoChip(expanded = showAdvInfo, warning = isCpu) { showAdvInfo = !showAdvInfo }
                     }
-                    GlassMiniButton(stringResource(R.string.adv_btn_read_fvmap), pal.inkPrimary, enabled = hw) { vm.loadFvmap() }
+                    PanelButton(stringResource(R.string.adv_btn_read_fvmap), pal.inkPrimary, enabled = hw) { vm.loadFvmap() }
                 }
-                if (fvmapStatus.isNotBlank()) {
+                if (showAdvInfo && fvmapStatus.isNotBlank()) {
                     Text("fvmap: $fvmapStatus", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = pal.inkDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (pendingDomains.isNotEmpty()) {
@@ -465,23 +488,23 @@ internal fun AdvancedVoltagePane(
                 }
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GlassMiniButton(stringResource(R.string.adv_btn_minus_all), pal.accent, enabled = pts.isNotEmpty()) { vm.shiftManualDomainAll(dom, -1, maxDropCap) }
-                    GlassMiniButton(stringResource(R.string.adv_btn_plus_all), pal.inkPrimary, enabled = pts.isNotEmpty()) { vm.shiftManualDomainAll(dom, +1, maxDropCap) }
-                    GlassMiniButton(stringResource(R.string.adv_btn_zero_domain, dom), pal.inkMuted, enabled = pts.isNotEmpty()) { vm.resetManualDomain(dom) }
+                    PanelButton(stringResource(R.string.adv_btn_minus_all), pal.accent, enabled = pts.isNotEmpty()) { vm.shiftManualDomainAll(dom, -1, maxDropCap) }
+                    PanelButton(stringResource(R.string.adv_btn_plus_all), pal.inkPrimary, enabled = pts.isNotEmpty()) { vm.shiftManualDomainAll(dom, +1, maxDropCap) }
+                    PanelButton(stringResource(R.string.adv_btn_zero_domain, dom), pal.inkMuted, enabled = pts.isNotEmpty()) { vm.resetManualDomain(dom) }
                 }
                 Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GlassMiniButton(stringResource(R.string.adv_btn_apply_15s), pal.accent2, enabled = hw && anyNegative, onClick = vm::applyManualCurves)
+                    PanelButton(stringResource(R.string.adv_btn_apply_15s), pal.accent2, enabled = hw && anyNegative, onClick = vm::applyManualCurves)
                     if (!isCpu) {
-                        GlassMiniButton(stringResource(R.string.adv_btn_save_curva), pal.accent, enabled = hw && pts.size == HardwareSpec.GPU_LEVELS, onClick = vm::saveManualG3dToCurvaTxt)
+                        PanelButton(stringResource(R.string.adv_btn_save_curva), pal.accent, enabled = hw && pts.size == HardwareSpec.GPU_LEVELS, onClick = vm::saveManualG3dToCurvaTxt)
                     }
-                    GlassMiniButton(stringResource(R.string.adv_btn_stock), pal.danger, enabled = hw, onClick = vm::revertManualAll)
+                    PanelButton(stringResource(R.string.adv_btn_stock), pal.danger, enabled = hw, onClick = vm::revertManualAll)
                 }
             }
         }
         if (pts.isEmpty()) {
             item {
-                FrostedSurface(modifier = Modifier.fillMaxWidth()) {
+                Panel(modifier = Modifier.fillMaxWidth()) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             stringResource(if (busy) R.string.adv_reading_fvmap else R.string.adv_fvmap_not_loaded),
@@ -489,18 +512,19 @@ internal fun AdvancedVoltagePane(
                             color = pal.inkMuted,
                             modifier = Modifier.weight(1f)
                         )
-                        GlassMiniButton(stringResource(R.string.adv_btn_read_live), pal.accent, enabled = hw) { vm.loadFvmap() }
+                        PanelButton(stringResource(R.string.adv_btn_read_live), pal.accent, enabled = hw) { vm.loadFvmap() }
                     }
                 }
             }
         } else {
+            val domainFloorUv = if (dom == "G3D") HardwareSpec.gpuFloorUv(pts) else HardwareSpec.FLOOR_UV
             items(pts) { p ->
                 val d = deltas.getOrElse(p.index) { 0 }
                 val liveD = p.deltaSteps
-                val targetUv = (p.origUv + d * HardwareSpec.STEP_UV).coerceAtLeast(HardwareSpec.FLOOR_UV)
-                val floorDrop = ((p.origUv - HardwareSpec.FLOOR_UV) / HardwareSpec.STEP_UV).coerceAtLeast(0)
+                val targetUv = (p.origUv + d * HardwareSpec.STEP_UV).coerceAtLeast(domainFloorUv)
+                val floorDrop = ((p.origUv - domainFloorUv) / HardwareSpec.STEP_UV).coerceAtLeast(0)
                 val effMaxDrop = minOf(maxDropCap, floorDrop, HardwareSpec.MAX_GPU_DROP_STEPS)
-                FrostedSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp, highlighted = d < 0) {
+                Panel(modifier = Modifier.fillMaxWidth(), highlighted = d < 0) {
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("${p.rateKhz / 1000} MHz", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = pal.inkPrimary)

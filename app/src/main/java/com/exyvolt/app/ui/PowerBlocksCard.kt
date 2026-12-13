@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.Text
 import com.exyvolt.app.R
 import com.exyvolt.app.core.BlockPower
@@ -59,7 +60,7 @@ private fun PowerCell(text: String, width: Dp, color: Color, bold: Boolean = fal
 }
 
 @Composable
-private fun BlockRow(b: BlockPower, socMw: Double) {
+private fun BlockRow(b: BlockPower, socMw: Double, detailed: Boolean) {
     val pal = LocalExyPalette.current
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -68,27 +69,30 @@ private fun BlockRow(b: BlockPower, socMw: Double) {
                     b.label,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.5.sp,
+                    fontSize = 13.sp,
                     color = pal.inkPrimary,
                     maxLines = 1
                 )
                 Text(
                     "${b.activePct}%",
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     color = if (b.activePct >= 15) pal.accent2 else pal.inkDim,
                     maxLines = 1
                 )
             }
-            PowerCell(if (b.mhz > 0) "${b.mhz}" else "—", 46.dp, pal.inkMuted)
-            PowerCell("%.0f".format(b.mv), 46.dp, pal.inkMuted)
-            PowerCell(watts(b.totalMw), 52.dp, pal.inkPrimary, bold = true)
-            PowerCell("%.2f".format(b.currentA), 48.dp, pal.accent2)
+            Text("≈ ${watts(b.totalMw)} W", fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace, color = pal.inkPrimary)
         }
-        Spacer(Modifier.height(3.dp))
+        if (detailed) {
+            val clock = if (b.mhz > 0) "${b.mhz} MHz" else "—"
+            Text("%s · %.1f mV · ≈ %.2f A".format(clock, b.mv, b.currentA),
+                fontSize = 12.sp, color = pal.inkMuted)
+        }
+        Spacer(Modifier.height(5.dp))
         PixelProgressBar(
-            progress = if (socMw > 0.0) (b.totalMw / socMw).toFloat().coerceIn(0.02f, 1f) else 0.02f,
-            color = if (b.domain == "G3D") pal.accent2 else pal.accent,
+            progress = if (socMw > 0.0) (b.totalMw / socMw).toFloat().coerceIn(0f, 1f) else 0f,
+            color = if (b.domain == "G3D") pal.signal else pal.accent,
             modifier = Modifier.fillMaxWidth().height(3.dp)
         )
     }
@@ -103,18 +107,20 @@ private fun BlockRow(b: BlockPower, socMw: Double) {
 internal fun PowerBlocksCard(state: KernelUiState, vm: KernelViewModel) {
     val pal = LocalExyPalette.current
     val view = LocalView.current
-    val pb: PowerBreakdown? = state.powerBreakdown
+    val livePower by vm.livePower.collectAsStateWithLifecycle()
+    val pb: PowerBreakdown? = livePower.breakdown
     val cal = state.powerCal
     val calRun = state.powerCalState
     val charging = state.telemetry?.batteryStatus?.trim() in setOf("Charging", "Full")
+    var detailed by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     var showInfo by remember { mutableStateOf(false) }
-    FrostedSurface(modifier = Modifier.fillMaxWidth(), highlighted = calRun.running) {
+    Panel(modifier = Modifier.fillMaxWidth(), highlighted = calRun.running) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.power_card_title), style = CardTitleStyle, color = pal.accent2)
+            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.power_card_title), modifier = Modifier.weight(1f), style = CardTitleStyle, color = pal.accent2)
                 InfoChip(expanded = showInfo) { showInfo = !showInfo }
             }
-            pb?.let { Text("${watts(it.socMw)} W", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = pal.inkPrimary) }
+            pb?.let { Text("≈ ${watts(it.socMw)} W", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = pal.inkPrimary) }
         }
         InfoBubbleSection(
             tag = stringResource(R.string.power_info_tag),
@@ -126,42 +132,36 @@ internal fun PowerBlocksCard(state: KernelUiState, vm: KernelViewModel) {
         if (pb == null) {
             Text(powerWaitText(state), fontSize = 11.5.sp, color = pal.inkDim)
         } else {
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.power_col_block), modifier = Modifier.weight(1f), fontFamily = FontFamily.Monospace, fontSize = 9.5.sp, color = pal.inkDim)
-                PowerCell("MHz", 46.dp, pal.inkDim)
-                PowerCell("mV", 46.dp, pal.inkDim)
-                PowerCell("W", 52.dp, pal.inkDim)
-                PowerCell("A", 48.dp, pal.inkDim)
-            }
-            pb.blocks.forEach { BlockRow(it, pb.socMw) }
+            Text(stringResource(R.string.power_col_block), fontSize = 12.sp, color = pal.inkMuted)
+            pb.blocks.forEach { BlockRow(it, pb.socMw, detailed) }
             Spacer(Modifier.height(6.dp))
-            SpecRow("CPU + GPU", "${watts(pb.socMw)} W")
+            SpecRow(stringResource(R.string.power_total_estimate), "${watts(pb.socMw)} W")
             val battery = pb.batteryMw
             val rest = pb.restMw
             if (battery != null && rest != null) {
-                val restLabel = stringResource(if (pb.batteryMatched) R.string.power_spec_bat_base else R.string.power_spec_bat_rest)
-                SpecRow(restLabel, "${watts(battery)} · ${if (pb.overBattery) "—" else watts(rest)} W")
+                SpecRow(stringResource(R.string.power_spec_battery), "${watts(battery)} W")
+                SpecRow(stringResource(R.string.power_rest_estimate), if (pb.overBattery) "—" else "${watts(rest)} W")
             } else {
                 SpecRow(stringResource(R.string.power_spec_battery), stringResource(R.string.power_charging_no_cmp))
             }
-            val sourceNote = when (pb.source) {
-                PowerSource.COULOMB -> stringResource(R.string.power_source_coulomb, pb.intervalMs)
-                PowerSource.TRAPEZOIDAL -> stringResource(R.string.power_source_battery, pb.intervalMs)
-                PowerSource.ESTIMATE_CHARGING -> stringResource(R.string.power_source_charging_est)
+            if (pb.overBattery) {
+                Text(stringResource(if (pb.calibrated.isEmpty()) R.string.power_note_over_uncal else R.string.power_note_over),
+                    fontSize = 13.sp, color = pal.warn)
             }
-            val notes = listOfNotNull(
-                sourceNote,
-                stringResource(R.string.power_note_curve).takeIf { pb.fromCurve },
-                pb.cpuScale?.let { stringResource(R.string.power_note_cpu_scale, it) },
-                stringResource(R.string.power_note_gpu_meas).takeIf { pb.gpuMeasured },
-                when {
-                    !pb.overBattery -> null
-                    pb.calibrated.isEmpty() -> stringResource(R.string.power_note_over_uncal)
-                    else -> stringResource(R.string.power_note_over)
+            ExpandToggleRow(stringResource(R.string.power_details), detailed) { detailed = !detailed }
+            if (detailed) {
+                val sourceNote = when (pb.source) {
+                    PowerSource.COULOMB -> stringResource(R.string.power_source_coulomb, pb.intervalMs)
+                    PowerSource.TRAPEZOIDAL -> stringResource(R.string.power_source_battery, pb.intervalMs)
+                    PowerSource.ESTIMATE_CHARGING -> stringResource(R.string.power_source_charging_est)
                 }
-            )
-            if (notes.isNotEmpty()) {
-                Text(notes.joinToString(" · "), fontSize = 10.5.sp, color = pal.inkMuted)
+                val notes = listOfNotNull(
+                    sourceNote,
+                    stringResource(R.string.power_note_curve).takeIf { pb.fromCurve },
+                    pb.cpuScale?.let { stringResource(R.string.power_note_cpu_scale, it) },
+                    stringResource(R.string.power_note_gpu_meas).takeIf { pb.gpuMeasured }
+                )
+                Text(notes.joinToString(" · "), fontSize = 12.sp, color = pal.inkMuted)
             }
         }
 
@@ -188,10 +188,10 @@ internal fun PowerBlocksCard(state: KernelUiState, vm: KernelViewModel) {
                 )
             }
             if (calRun.running) {
-                GlassMiniButton(stringResource(R.string.action_stop), pal.danger, onClick = vm::stopPowerCalibration)
+                PanelButton(stringResource(R.string.action_stop), pal.danger, onClick = vm::stopPowerCalibration)
             } else {
-                if (cal != null) GlassMiniButton(stringResource(R.string.action_delete), pal.inkMuted, enabled = state.canMutateHardware, onClick = vm::clearPowerCalibration)
-                GlassMiniButton(
+                if (cal != null) PanelButton(stringResource(R.string.action_delete), pal.inkMuted, enabled = state.canMutateHardware, onClick = vm::clearPowerCalibration)
+                PanelButton(
                     stringResource(if (cal == null) R.string.power_cal_btn_start else R.string.power_cal_btn_redo),
                     pal.accent2,
                     enabled = state.canMutateHardware && !charging
@@ -220,25 +220,26 @@ internal fun PowerBlocksCard(state: KernelUiState, vm: KernelViewModel) {
 
 /** Compact Dashboard card: total SoC power and one bar per block. */
 @Composable
-internal fun PowerBlocksMiniCard(state: KernelUiState, modifier: Modifier, onClick: () -> Unit) {
+internal fun PowerBlocksMiniCard(state: KernelUiState, vm: KernelViewModel, modifier: Modifier, onClick: () -> Unit) {
     val pal = LocalExyPalette.current
-    val pb = state.powerBreakdown
-    FrostedSurface(modifier = modifier, cornerRadius = 18.dp, onClick = onClick) {
+    val livePower by vm.livePower.collectAsStateWithLifecycle()
+    val pb = livePower.breakdown
+    Panel(modifier = modifier, onClick = onClick) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.power_card_title), style = CardTitleStyle, color = pal.accent)
-            Text(pb?.let { "${watts(it.socMw)} W" } ?: "—", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = pal.inkPrimary)
+            Text(stringResource(R.string.power_card_title), modifier = Modifier.weight(1f), style = CardTitleStyle, color = pal.accent)
+            Text(pb?.let { "≈ ${watts(it.socMw)} W" } ?: "—", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = pal.inkPrimary)
         }
         Spacer(Modifier.height(6.dp))
         if (pb == null) {
             Text(powerWaitText(state), fontSize = 11.sp, color = pal.inkDim)
-            return@FrostedSurface
+            return@Panel
         }
         pb.blocks.forEach { b ->
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(b.label, modifier = Modifier.width(44.dp), fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, color = pal.inkMuted)
                 PixelProgressBar(
-                    progress = if (pb.socMw > 0.0) (b.totalMw / pb.socMw).toFloat().coerceIn(0.02f, 1f) else 0.02f,
-                    color = if (b.domain == "G3D") pal.accent2 else pal.accent,
+                    progress = if (pb.socMw > 0.0) (b.totalMw / pb.socMw).toFloat().coerceIn(0f, 1f) else 0f,
+                    color = if (b.domain == "G3D") pal.signal else pal.accent,
                     modifier = Modifier.weight(1f).height(4.dp)
                 )
                 PowerCell("${watts(b.totalMw)} W", 64.dp, pal.inkPrimary)

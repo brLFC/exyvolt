@@ -88,7 +88,7 @@ class SweepPlanTest {
             assertEquals("${t.mhz}", loop, t.ratioCheck)
             assertEquals("${t.mhz}", if (loop) 0 else 2, t.margin)
             assertEquals("${t.mhz}", s26G3d[t.points.single()].origUv, t.stockUv)
-            assertEquals("${t.mhz}", minOf(12, (t.stockUv - HardwareSpec.FLOOR_UV) / step), t.maxSteps)
+            assertEquals("${t.mhz}", minOf(12, (t.stockUv - plan.gpuFloorUv) / step), t.maxSteps)
             assertEquals(List(15) { if (it == t.points.single()) -3 else 0 }, plan.testVector(t, 3))
         }
     }
@@ -132,10 +132,10 @@ class SweepPlanTest {
         plan.targets.forEach { t ->
             assertTrue("${t.mhz}", t.ratioCheck)
             assertEquals("${t.mhz}", 2, t.margin)
-            // Never below te_curve's 450 mV floor on any lowered point.
-            t.points.forEach { p -> assertTrue("${t.mhz}", s24G3d[p].origUv - t.maxSteps * step >= HardwareSpec.FLOOR_UV) }
+            // Never below the dynamic per-chip GPU Vmin floor on any lowered point.
+            t.points.forEach { p -> assertTrue("${t.mhz}", s24G3d[p].origUv - t.maxSteps * step >= plan.gpuFloorUv) }
         }
-        assertEquals(7, plan.targets.first { it.khz == 252000 }.maxSteps)
+        assertEquals(5, plan.targets.first { it.khz == 252000 }.maxSteps)
         assertEquals(12, plan.targets.first { it.khz == 1095000 }.maxSteps)
     }
 
@@ -215,10 +215,10 @@ class SweepPlanTest {
         val uv = plan.solve(plan.targets.associate { it.khz to 3 })
         assertEquals(listOf(0, -3, -3, -3, -3, -3, -3, -3, -3, -3, -3, 0), plan.steps(uv))
         plan.targets.forEach { t -> assertEquals("${t.mhz}", t.stockUv - 3 * step, plan.voltageAt(t, uv)) }
-        // More passing steps than the floor allows: point 10 (493.75 mV) drops 7 steps and stops at 450 mV.
+        // More passing steps than the dynamic floor allows: point 10 (493.75 mV) drops 5 steps and stops at 462.5 mV.
         val deep = plan.solve(plan.targets.associate { it.khz to 12 })
-        assertEquals(HardwareSpec.FLOOR_UV, deep[10])
-        assertEquals(-7, plan.steps(deep)[10])
+        assertEquals(plan.gpuFloorUv, deep[10])
+        assertEquals(-5, plan.steps(deep)[10])
     }
 
     @Test
@@ -263,8 +263,12 @@ class SweepPlanTest {
         plan.targets.forEach { t ->
             assertTrue("${t.mhz}", t.ratioCheck)
             assertEquals("${t.mhz}", 2, t.margin)
-            assertEquals("${t.mhz}", SweepPlan.MAX_SWEEP_STEPS, t.maxSteps)
-            t.points.forEach { p -> assertTrue("${t.mhz}", a56G3d[p].origUv - t.maxSteps * step >= HardwareSpec.FLOOR_UV) }
+            val expectedMax = minOf(
+                SweepPlan.MAX_SWEEP_STEPS,
+                t.points.minOf { p -> (a56G3d[p].origUv - plan.gpuFloorUv) / step }
+            )
+            assertEquals("${t.mhz}", expectedMax, t.maxSteps)
+            t.points.forEach { p -> assertTrue("${t.mhz}", a56G3d[p].origUv - t.maxSteps * step >= plan.gpuFloorUv) }
         }
         // All clocks switch via 450 MHz; 450 itself switches via 544.
         val alts = plan.targets.associate { it.khz to it.altKhz }
@@ -400,6 +404,32 @@ class SweepPlanTest {
         // Unreachable levels (1408 MHz at idx 0, 336/252/102 MHz at idx 10..12) stay untouched or monotonic.
         assertEquals(s1480G3d[0].origUv, solved[0])
         for (i in 0 until 12) assertTrue("non-monotonic at $i", solved[i] >= solved[i + 1])
-        solved.forEach { assertTrue(it >= HardwareSpec.FLOOR_UV) }
+        solved.forEach { assertTrue(it >= plan.gpuFloorUv) }
+    }
+
+    @Test
+    fun dynamicGpuFloorProtectsAllFourChipsAndBlocksA55ApmCrash() {
+        // Exynos 2600 low-Vmin ASV bin (462.5 mV bottom stock) keeps 450.0 mV absolute floor.
+        val lowBin2600 = listOf(FvPoint("G3D", 0, 226_000, 462_500, 462_500))
+        assertEquals(450_000, HardwareSpec.gpuFloorUv(lowBin2600))
+        // Mid-ASV S26+ (487.5 mV bottom stock) -> 456.25 mV.
+        assertEquals(456_250, HardwareSpec.gpuFloorUv(s26G3d))
+        // S24+ (493.75 mV bottom stock) -> 462.50 mV.
+        assertEquals(462_500, HardwareSpec.gpuFloorUv(s24G3d))
+        // A56 / Exynos 1580 (525.0 mV bottom stock) -> 493.75 mV.
+        assertEquals(493_750, HardwareSpec.gpuFloorUv(a56G3d))
+
+        // A55 / Exynos 1480 (531.25 mV flat Vmin across 450..102 MHz) -> 500.0 mV floor:
+        // 544 MHz (550 mV stock) stops at -8 (500.0 mV) and never enters -10 (487.5 mV APM crash).
+        val s1480G3d = FvmapMath.parseTeCurveTable(
+            File("src/test/resources/e1480/te_curve_table.txt").readText()
+        ).points.filter { it.domain == "G3D" }.sortedBy { it.index }
+        assertEquals(500_000, HardwareSpec.gpuFloorUv(s1480G3d))
+        val plan = SweepPlan.forChip(ChipProfiles.EXYNOS_1480, s1480G3d)
+        assertEquals(500_000, plan.gpuFloorUv)
+        assertEquals(8, plan.targets.first { it.khz == 544_000 }.maxSteps)
+        assertEquals(5, plan.targets.first { it.khz == 450_000 }.maxSteps)
+        val deep = plan.solve(plan.targets.associate { it.khz to 12 })
+        assertTrue(deep.all { it >= 500_000 })
     }
 }

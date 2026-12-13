@@ -32,7 +32,9 @@ data class CurvaPoint(
 object HardwareSpec {
     const val KSU_MOD_ID = "exyvolt_gpu"
     const val KSU_MOD_DIR = "/data/adb/modules/$KSU_MOD_ID"
-    const val SIOP_DISABLE_FILE = "/data/user/0/com.sec.android.sdhms/ssrm.disable"
+    // Android may give even a root child of ExyVolt an isolated /data/data mount.
+    // Use the system view of the existing owner-user SDHMS directory for this single marker.
+    const val SIOP_DISABLE_FILE = "/proc/1/root/data/data/com.sec.android.sdhms/ssrm.disable"
 
     val GPU_DEVFREQ_DIR: String get() = ChipProfiles.current.gpuDevfreqDir
     const val DSU_DIR = "/sys/devices/platform/exynos-dsufreq/dsufreq"
@@ -45,10 +47,25 @@ object HardwareSpec {
     const val STEP_UV = 6250
     const val FLOOR_UV = 450000
     const val MAX_GPU_DROP_STEPS = 20
+    /** Max safe steps below a chip's lowest stock G3D voltage (factory Vmin) to avoid SRAM/APM brownout. */
+    const val GPU_VMIN_BELOW_STOCK_STEPS = 5
     /** Default manual CPU undervolt limit (6.25 mV steps). */
     const val CPU_UV_HARD_CAP = 3
     /** Extended limit when the "Unlock CPU" toggle is enabled. */
     const val CPU_UV_UNLOCKED_CAP = 10
+
+    /**
+     * Dynamic per-chip GPU voltage floor (uV) derived from the stock G3D fvmap table.
+     *
+     * Exynos SoCs have distinct silicon Vmin ceilings (e.g., 462.5 mV on Exynos 2600 vs. 531.25 mV
+     * flat floor on Exynos 1480). Clamping to `max(FLOOR_UV, bottomStockUv - 5 * STEP_UV)` keeps
+     * 450.0 mV on Exynos 2600 while preventing higher-Vmin SoCs from dipping into SRAM/APM retention
+     * cliffs (`APM_CPU1_WDTRESET`) before `te_gguard` can recover.
+     */
+    fun gpuFloorUv(g3d: List<FvPoint>): Int {
+        val bottomStock = g3d.minOfOrNull { it.origUv } ?: return FLOOR_UV
+        return maxOf(FLOOR_UV, bottomStock - GPU_VMIN_BELOW_STOCK_STEPS * STEP_UV)
+    }
 
     val CONFLICTING_GPU_MODULES = listOf(
         "te_gocl",

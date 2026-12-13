@@ -32,6 +32,8 @@ sealed class SweepPlan(
     val targets: List<SweepTarget>
 ) {
     val levels: Int get() = g3d.size
+    /** Dynamic per-chip GPU voltage floor (uV) derived from [g3d] factory Vmin. */
+    val gpuFloorUv: Int = HardwareSpec.gpuFloorUv(g3d)
 
     /** te_curve g3d= vector for testing [t] at [st] steps below stock. */
     fun testVector(t: SweepTarget, st: Int): List<Int> = List(levels) { if (it in t.points) -st else 0 }
@@ -69,11 +71,11 @@ sealed class SweepPlan(
             val out = g3d.map { it.origUv }.toMutableList()
             targets.forEach { t ->
                 val idx = t.points.single()
-                val floorSteps = ((g3d[idx].origUv - HardwareSpec.FLOOR_UV) / HardwareSpec.STEP_UV).coerceAtLeast(0)
+                val floorSteps = ((g3d[idx].origUv - gpuFloorUv) / HardwareSpec.STEP_UV).coerceAtLeast(0)
                 val drop = (limits[t.khz] ?: 0).coerceIn(0, minOf(HardwareSpec.MAX_GPU_DROP_STEPS, floorSteps))
-                out[idx] = (g3d[idx].origUv - drop * HardwareSpec.STEP_UV).coerceAtLeast(HardwareSpec.FLOOR_UV)
+                out[idx] = (g3d[idx].origUv - drop * HardwareSpec.STEP_UV).coerceAtLeast(gpuFloorUv)
             }
-            derived.forEach { (i, from) -> out[i] = minOf(g3d[i].origUv, out[from]).coerceAtLeast(HardwareSpec.FLOOR_UV) }
+            derived.forEach { (i, from) -> out[i] = minOf(g3d[i].origUv, out[from]).coerceAtLeast(gpuFloorUv) }
             // Bottom-up pass: higher clocks never drop below lower clocks where stock was descending
             // (matches SegmentSweep and prevents V/F inversions across interpolated intermediate clocks).
             for (i in levels - 2 downTo 0) {
@@ -98,7 +100,7 @@ sealed class SweepPlan(
             for (p in 0 until levels) {
                 val users = targets.filter { p in it.points }
                 if (users.isEmpty()) continue
-                val floorSteps = (g3d[p].origUv - HardwareSpec.FLOOR_UV) / HardwareSpec.STEP_UV
+                val floorSteps = ((g3d[p].origUv - gpuFloorUv) / HardwareSpec.STEP_UV).coerceAtLeast(0)
                 drop[p] = users.minOf { limits[it.khz] ?: 0 }.coerceIn(0, min(HardwareSpec.MAX_GPU_DROP_STEPS, floorSteps))
             }
             // Bottom-up pass: higher clocks never drop below lower clocks where stock was descending.
@@ -126,8 +128,8 @@ sealed class SweepPlan(
         val POINT_SWEEP_INDICES = listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 13)
         private val POINT_SWEEP_DERIVED = mapOf(10 to 9, 11 to 9, 12 to 9, 14 to 13)
 
-        private fun maxSteps(uvs: List<Int>): Int =
-            uvs.minOf { (it - HardwareSpec.FLOOR_UV) / HardwareSpec.STEP_UV }.coerceIn(0, MAX_SWEEP_STEPS)
+        private fun maxSteps(uvs: List<Int>, floorUv: Int): Int =
+            uvs.minOf { (it - floorUv) / HardwareSpec.STEP_UV }.coerceIn(0, MAX_SWEEP_STEPS)
 
         /**
          * Builds the sweep plan for [stock] (stock G3D fvmap) on [profile]. Clocks come from the
@@ -158,6 +160,7 @@ sealed class SweepPlan(
         private fun pointPlan(g3d: List<FvPoint>, clocks: List<Int>): SweepPlan {
             val lowest = clocks.first()
             val highest = clocks.last()
+            val floorUv = HardwareSpec.gpuFloorUv(g3d)
             val targets = POINT_SWEEP_INDICES.map { idx ->
                 val pt = g3d[idx]
                 val khz = pt.rateKhz
@@ -179,7 +182,7 @@ sealed class SweepPlan(
                     stockUv = pt.origUv,
                     margin = if (loop) 0 else 2,
                     ratioCheck = loop,
-                    maxSteps = maxSteps(listOf(pt.origUv))
+                    maxSteps = maxSteps(listOf(pt.origUv), floorUv)
                 )
             }
             return PointSweep(g3d, targets, POINT_SWEEP_DERIVED)
@@ -195,6 +198,7 @@ sealed class SweepPlan(
 
         private fun segmentPlan(g3d: List<FvPoint>, clocks: List<Int>): SweepPlan {
             val defs = clocks.associateWith { definingPoints(g3d, it) }
+            val floorUv = HardwareSpec.gpuFloorUv(g3d)
             val targets = clocks.filter { defs[it] != null }.sortedDescending().map { khz ->
                 val pts = defs.getValue(khz)!!
                 // Transition through the lowest clock whose voltage does not depend on the lowered points.
@@ -209,7 +213,7 @@ sealed class SweepPlan(
                     // No known CLDVFS threshold on this chip: check throughput at every clock and keep 2 steps margin.
                     margin = 2,
                     ratioCheck = true,
-                    maxSteps = maxSteps(pts.map { g3d[it].origUv })
+                    maxSteps = maxSteps(pts.map { g3d[it].origUv }, floorUv)
                 )
             }
             return SegmentSweep(g3d, targets)

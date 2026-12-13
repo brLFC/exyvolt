@@ -20,12 +20,13 @@ data class ParsedFvTable(
 )
 
 object FvmapMath {
+    private val whitespace = Regex("\\s+")
 
     fun parseTeCurveTable(raw: String): ParsedFvTable {
         var status = ""
         val pts = mutableListOf<FvPoint>()
         raw.lineSequence().forEach { line ->
-            val parts = line.trim().split(Regex("\\s+"))
+            val parts = line.trim().split(whitespace)
             if (parts.isEmpty() || parts[0].isBlank()) return@forEach
             when (parts[0]) {
                 "S" -> status = parts.drop(1).joinToString(" ")
@@ -54,7 +55,7 @@ object FvmapMath {
         raw.lineSequence().forEachIndexed { idx0, line ->
             val trimmed = line.trim()
             if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEachIndexed
-            val parts = trimmed.split(Regex("\\s+"))
+            val parts = trimmed.split(whitespace)
             val lineNo = idx0 + 1
             coreRequire(
                 parts.size >= 3,
@@ -91,6 +92,9 @@ object FvmapMath {
                 uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_BELOW_FLOOR, lineNo, uv, HardwareSpec.FLOOR_UV) },
                 debugMessage = { "curva.txt linha $lineNo: $uv uV abaixo do piso de ${HardwareSpec.FLOOR_UV} uV." }
             )
+            coreRequire(index !in out, { CoreText.Res(CoreTextKey.REPO_CURVA_FINGERPRINT_MISMATCH) }) {
+                "Duplicate G3D index $index"
+            }
             out[index] = CurvaPoint(index, mhz, uv)
         }
         coreRequire(
@@ -99,6 +103,22 @@ object FvmapMath {
             debugMessage = { "curva.txt: esperados $levels pontos (0..$last), encontrados ${out.size}." }
         )
         return (0..last).map { out.getValue(it) }
+    }
+
+    fun activeCurveText(points: List<FvPoint>): String = buildString {
+        appendLine("# Curva G3D salva manualmente")
+        appendLine(fingerprintHeader(points))
+        points.forEach { appendLine("${it.index} ${it.rateKhz / 1000} ${it.curUv}") }
+    }
+
+    fun matchesTable(points: List<FvPoint>, curve: List<CurvaPoint>): Boolean {
+        if (points.isEmpty() || points.size != curve.size) return false
+        val floor = HardwareSpec.gpuFloorUv(points)
+        return points.sortedBy { it.index }.withIndex().all { (i, point) ->
+            val target = curve[i]
+            point.domain == "G3D" && point.index == i && target.index == i &&
+                target.mhz == point.rateKhz / 1000 && target.targetUv in floor..point.origUv
+        }
     }
 
     /** Steps for te_curve's g3d= parameter: one per read G3D level (the module requires all levels). */

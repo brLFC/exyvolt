@@ -38,6 +38,33 @@ class TickScriptsTest {
     }
 
     @Test
+    fun cpuCurveIndicatorChecksEveryMappedClusterIndependentlyFromGpu() {
+        val dir = Files.createTempDirectory("curve-status").toFile()
+        try {
+            for (chip in ChipProfiles.ALL) {
+                val module = File(dir, chip.soc)
+                val params = File(module, "parameters").apply { mkdirs() }
+                val script = TickScripts.READ_FNS + "\n" +
+                    TickScripts.cpuCurveStatus(chip).replace("/sys/module/te_curve", module.absolutePath)
+                fun status() = sh(script).second.trim()
+                File(params, "g3d").writeText("-1,0\n")
+                assertEquals("CURVE_CPU=?", status())
+                chip.clusters.forEach { File(params, it.key).writeText("\n") }
+                assertEquals("CURVE_CPU=0", status())
+                for (cluster in chip.clusters) {
+                    val file = File(params, cluster.key)
+                    file.writeText("0,-1,0\n")
+                    assertEquals("CURVE_CPU=1", status())
+                    file.writeText("0,0,0\n")
+                }
+                assertEquals("CURVE_CPU=0", status())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun tickPutsTheSectionsInOrder() {
         val p = ChipProfiles.EXYNOS_2600
         val t = TickScripts.tick(p, withPower = false, withClocks = true, withBattery = true)

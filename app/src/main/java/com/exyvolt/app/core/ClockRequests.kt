@@ -14,6 +14,13 @@ package com.exyvolt.app.core
 object ClockRequests {
     data class Request(val minKhz: Int, val maxKhz: Int)
 
+    /** Profile snapshots omit unknown domains instead of turning a temporary boost or cap into a request. */
+    fun forProfile(domains: List<ClockDomainCaps>, requests: Map<String, Request>): Map<String, Request> =
+        domains.mapNotNull { domain ->
+            val r = requests[domain.key] ?: return@mapNotNull null
+            if (r.minKhz in domain.availableFreqsKhz && r.maxKhz in domain.availableFreqsKhz) domain.key to r else null
+        }.toMap()
+
     /** Source holding the ceiling below the requested max. */
     enum class CapSource(val label: String) { THERMAL("pelo térmico"), SYSTEM("pelo sistema") }
 

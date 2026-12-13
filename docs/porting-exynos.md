@@ -74,3 +74,14 @@ In validation mode, ExyVolt locks entry past the Welcome screen, runs Auto-Adapt
    - `ChipProfileTest.kt` (verifies `fvmap` vs. boot OPP agreement, cluster layout, `ProbePolicy` write allowlist, and GPU clock scripts)
    - `SweepPlanTest.kt` (verifies `SegmentSweep` / `PointSweep` target mapping, non-overlapping switching clocks, and monotonic table solving)
 4. Once the validation support log passes 100% (all modules accepted, 0 CRC mismatches, `fvmap` matches ECT and boot OPP), remove `stage=validacao` from `set.prop` and run `scripts/check.sh --with-tests`.
+
+## Upcoming Target Checklist (Exynos 2500 & Exynos 2200)
+
+ExyVolt already recognizes **`s5e9955` (Exynos 2500 · Xclipse 950)** and **`s5e9925` (Exynos 2200 · Xclipse 920)** on the Welcome screen (`ChipProfiles.UPCOMING`) and keeps them safely locked in read-only mode while guiding one-tap sanitized Support Log export. Once a device Support Log + Samsung Open Source kernel tree are available:
+
+- **Exynos 2500 (`s5e9955`, Xclipse 950, expected `android15-6.6` ESCA)**:
+  - Verify `get_fvmap_base`, `get_esca_dump_addr`, `get_esca_secure_size` (or fixed `SECURE_ACPM_SIZE`), `regulator-offset`, `struct regulator` size/request count, `sgpu` devfreq directory, `gpu_clock_stats` vs `time_in_state`, fuel gauge (`max77775` vs `s2mf301`), and `asv_s5e9955.h` OTP bitfields.
+  - Author `kmod/s5e9955/` starting from `kmod/s5e8855/` or `kmod/s5e9965/` and assign `Heavy3dTier.FLAGSHIP`.
+- **Exynos 2200 (`s5e9925`, Xclipse 920, ACPM)**:
+  - Verify `get_fvmap_base` (`exynos_acpm`), `acpm_idle_data` `power-rail-offset`, `amdgpu_device_gpu_recover` argument signature (earlier `sgpu` builds may take 1 or 2 args), `gpu_clock_stats` vs `DEVFREQ_TIME_IN_STATE`, `current_now` units (`mA` vs `uA`), and `asv_s5e9925.h` OTP bitfields.
+  - Author `kmod/s5e9925/` starting from `kmod/s5e9945/` and assign `Heavy3dTier.MIDRANGE` (4 WGP Xclipse 920).

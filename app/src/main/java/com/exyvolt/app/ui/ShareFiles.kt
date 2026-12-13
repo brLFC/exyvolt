@@ -22,6 +22,7 @@ internal data class SharePayload(
  */
 internal object ShareFiles {
     const val MIME_TEXT = "text/plain"
+    const val MIME_CSV = "text/csv"
     const val MIME_PNG = "image/png"
     private const val SHARE_SUBDIR = "share"
     private const val MAX_AGE_MS = 24L * 3600_000L
@@ -47,6 +48,15 @@ internal object ShareFiles {
     fun stageTextFile(context: Context, fileName: String, content: String): File {
         val dir = shareDir(context)
         val target = File(dir, ShareFileNames.sanitize(fileName, "txt", fallbackBase = "exyvolt-log"))
+        target.writeText(content, Charsets.UTF_8)
+        pruneStale(dir, keep = target)
+        return target
+    }
+
+    /** Writes [content] (UTF-8) to a sanitized `.csv` file under `cacheDir/share/`. */
+    fun stageCsvFile(context: Context, fileName: String, content: String): File {
+        val dir = shareDir(context)
+        val target = File(dir, ShareFileNames.sanitize(fileName, "csv", fallbackBase = "exyvolt-session"))
         target.writeText(content, Charsets.UTF_8)
         pruneStale(dir, keep = target)
         return target

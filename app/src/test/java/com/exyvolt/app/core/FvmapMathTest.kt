@@ -142,6 +142,7 @@ class FvmapMathTest {
         ProbePolicy.registerAppDir("/data/user/0/com.exyvolt.app/files")
         ProbePolicy.assertWritablePath("/data/user/0/com.exyvolt.app/files/exyvolt_data/curva.txt")
         ProbePolicy.assertWritablePath("${HardwareSpec.KSU_MOD_DIR}/module.prop")
+        ProbePolicy.assertWritablePath("/sys/kernel/gpu/gpu_max_clock")
     }
 
     @Test(expected = IllegalArgumentException::class)

@@ -75,7 +75,9 @@ data class BlockPower(
     /** Battery-reconciled power (mW, battery side) from [SocAttribution]; null = raw/calibrated model. */
     val measuredMw: Double? = null,
     /** Number of cores in this cluster (`1` for GPU), used to compute total active cores. */
-    val coreCount: Int = 1
+    val coreCount: Int = 1,
+    /** Residency-weighted mean of MHz × mV², computed before averaging the display values. */
+    val meanFv2: Double? = null
 ) {
     /**
      * Battery-reconciled power when present; otherwise dynamic power times the calibration factor.
@@ -142,6 +144,20 @@ data class PowerBreakdown(
  * omitted (near zero against the battery).
  */
 object PowerMath {
+    /** A single ADC spike cannot select a new coulomb scale for the whole session. */
+    class ScaleTracker {
+        private val recent = ArrayDeque<Double>()
+        private var scale: Double? = null
+
+        fun observe(candidate: Double?): Double? {
+            if (candidate == null || !candidate.isFinite() || candidate <= 0.0) return scale
+            if (recent.size == 5) recent.removeFirst()
+            recent.addLast(candidate)
+            if (recent.count { it == candidate } >= 3) scale = candidate
+            return scale
+        }
+    }
+
     /** Typical PMIC buck conversion efficiency used to convert battery-side mW to rail-side Amps. */
     const val PMIC_EFFICIENCY = 0.85
 
@@ -167,7 +183,10 @@ object PowerMath {
      */
     fun interpCeil(points: List<Pair<Int, Int>>, khz: Int, step: Int = HardwareSpec.STEP_UV): Int? {
         if (points.isEmpty()) return null
-        val sorted = points.sortedBy { it.first }
+        return interpolateSorted(points.sortedBy { it.first }, khz, step)
+    }
+
+    private fun interpolateSorted(sorted: List<Pair<Int, Int>>, khz: Int, step: Int): Int {
         sorted.firstOrNull { it.first == khz }?.let { return it.second }
         if (khz <= sorted.first().first) return sorted.first().second
         if (khz >= sorted.last().first) return sorted.last().second
@@ -228,12 +247,13 @@ object PowerMath {
         cur: PowerCounters,
         lsbMah: Double?
     ): Pair<Double?, PowerSource> {
-        val pCur = cur.batPowerNowMw ?: return null to PowerSource.ESTIMATE_CHARGING
-        val pPrev = prev.batPowerNowMw
+        val pCur = cur.batPowerNowMw?.takeIf { it.isFinite() && it in 0.0..MAX_VALID_BAT_MW }
+            ?: return null to PowerSource.ESTIMATE_CHARGING
+        val pPrev = prev.batPowerNowMw?.takeIf { it.isFinite() && it in 0.0..MAX_VALID_BAT_MW }
         val trapMw = if (pPrev != null) (pPrev + pCur) / 2.0 else pCur
         val dtS = (cur.wallUs - prev.wallUs) / 1_000_000.0
 
-        if (lsbMah != null && dtS >= 0.40 && prev.fgCounter != null && cur.fgCounter != null) {
+        if (pPrev != null && lsbMah != null && dtS >= 0.40 && prev.fgCounter != null && cur.fgCounter != null) {
             val dq = -DnaMath.counterDelta(prev.fgCounter, cur.fgCounter)
             val rate = dq / dtS
             if (dq > 0L && rate < MAX_COUNTS_PER_SEC_SANITY) {
@@ -247,7 +267,7 @@ object PowerMath {
                 }
             }
         }
-        return trapMw to PowerSource.TRAPEZOIDAL
+        return if (trapMw > 0.0) trapMw to PowerSource.TRAPEZOIDAL else null to PowerSource.ESTIMATE_CHARGING
     }
 
     private fun avgVcellV(prev: PowerCounters, cur: PowerCounters): Double? {
@@ -261,7 +281,7 @@ object PowerMath {
         }
     }
 
-    private class Weighted(val dyn: Double, val khz: Double, val uv: Double)
+    private class Weighted(val dyn: Double, val khz: Double, val uv: Double, val fv2: Double)
 
     /** Frequency-weighted average cost; skips clocks with unknown voltage and renormalizes. */
     private fun weightedCosts(
@@ -270,19 +290,26 @@ object PowerMath {
         boot: Map<String, List<Pair<Int, Int>>>,
         curve: List<FvPoint>?
     ): Weighted? {
+        val table = curve?.filter { it.domain == c.domain }?.map { it.rateKhz to it.curUv }
+            ?.takeIf { it.isNotEmpty() } ?: boot[c.domain] ?: return null
+        if (table.isEmpty()) return null
+        val sorted = table.sortedBy { it.first }
+        var fv2 = 0.0
         var dyn = 0.0
         var khz = 0.0
         var uv = 0.0
         var used = 0.0
         weights.forEach { (f, w) ->
-            val v = voltageUv(c.domain, f, boot, curve) ?: return@forEach
+            val v = interpolateSorted(sorted, f, HardwareSpec.STEP_UV)
+            if (v <= 0 || f <= 0) return null
+            fv2 += w * (f / 1000.0) * (v / 1000.0) * (v / 1000.0)
             dyn += w * dynCostMw(c, f, v)
             khz += w * f
             uv += w * v
             used += w
         }
         if (used <= 0.0) return null
-        return Weighted(dyn / used, khz / used, uv / used)
+        return Weighted(dyn / used, khz / used, uv / used, fv2 / used)
     }
 
     private fun deltaWeights(prev: Map<Int, Long>?, cur: Map<Int, Long>?): Map<Int, Long> {
@@ -348,7 +375,8 @@ object PowerMath {
             mv = costs.uv / 1000.0,
             active = active,
             dynMw = active * costs.dyn,
-            coreCount = 1
+            coreCount = 1,
+            meanFv2 = costs.fv2
         )
     }
 
@@ -361,6 +389,12 @@ object PowerMath {
         batteryMw: Double?,
         source: PowerSource = if (batteryMw != null) PowerSource.TRAPEZOIDAL else PowerSource.ESTIMATE_CHARGING
     ): PowerBreakdown? {
+        // A reset or a curve change splits the integration interval. Wait for a clean pair.
+        if (prev.curve != cur.curve) return null
+        fun reset(a: Map<Int, Long>?, b: Map<Int, Long>?): Boolean =
+            a != null && b != null && b.any { (f, t) -> t < (a[f] ?: 0L) }
+        if (reset(prev.gpuTimeUs, cur.gpuTimeUs) ||
+            cur.policyTime.any { (domain, times) -> reset(prev.policyTime[domain], times) }) return null
         val dtUs = cur.wallUs - prev.wallUs
         if (dtUs < 200_000L || dtUs > 60_000_000L) return null
         val blocks = coeffs.mapNotNull { c ->
@@ -456,13 +490,13 @@ object PowerMath {
                 "GS" -> if (p.size >= 3) {
                     val khz = p[1].toIntOrNull()
                     val us = p[2].toLongOrNull()
-                    if (khz != null && us != null) gpu[khz] = us
+                    if (khz != null && khz > 0 && us != null && us >= 0) gpu[if (khz < 10_000) khz * 1000 else khz] = us
                 }
                 // sgpu time_in_state (Exynos 2400 / 1480): ms spent at clock.
                 "GM" -> if (p.size >= 3) {
                     val khz = p[1].toIntOrNull()
                     val ms = p[2].toLongOrNull()
-                    if (khz != null && ms != null) gpu[khz] = ms * 1000L
+                    if (khz != null && khz > 0 && ms != null && ms >= 0) gpu[if (khz < 10_000) khz * 1000 else khz] = ms * 1000L
                 }
                 // Active GPU utilization % excluding IFPO (Exynos 2400 / 1480 gpu_busy / current_utilization).
                 "GU" -> p.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..100 }?.let { gpuBusyPct = it }

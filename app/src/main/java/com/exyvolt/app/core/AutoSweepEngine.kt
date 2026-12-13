@@ -155,6 +155,7 @@ class AutoSweepEngine(
             SweepCrash.buildReport(crumb, outcome, writtenMs, verdict, info, null, partial, BuildConfig.VERSION_NAME)
         } else {
             // App died with test UV active and GPU clock locked: restore stock, bounce clock, then disarm guard.
+            repo.ensureGpuOnlyCurve()
             val df = HardwareSpec.GPU_DEVFREQ_DIR
             val minKhz = ChipProfiles.current.gpuMinKhz
             val fired = shell.exec(
@@ -191,8 +192,271 @@ class AutoSweepEngine(
     /** Narrow time window captured by the concurrent 250 ms `te_gguard/fired` watcher during compute. */
     private data class GuardWatchWindow(val lastCleanNs: Long, val firstFiredNs: Long?)
 
+    private fun mv(uv: Int) = "%.2f".format(uv / 1000.0)
+    private fun fmtPct(p: Double?) = p?.let { "${"%.1f".format(it)}%" } ?: "-"
+    private fun fmtTemp(t: Double?) = t?.let { "${"%.1f".format(it)}C" } ?: "${"%.1f".format(0.0)}C"
+
+    private suspend fun runPhase2Validation(
+        profile: ChipProfile,
+        plan: SweepPlan,
+        curveKo: String,
+        fp: String?,
+        phase2Only: Boolean,
+        glDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+        heavyRunner: Heavy3dBench.PersistentHeavy3dRunner,
+        results: MutableList<SweepPointResult>,
+        measured: List<SweepTarget>,
+        limits: MutableMap<Int, Int>,
+        effectiveMargins: Map<Int, Int>,
+        initialTargetsUv: List<Int>,
+        log: (String) -> Unit,
+        emit: (String, String, Float, CoreText, CoreText) -> Unit,
+        readClockSnap: suspend () -> SweepGuards.ClockSnapshot,
+        pollFaults: suspend (GuardWatchWindow?) -> FaultHit?,
+        measureWatched: suspend (() -> GpuBenchResult) -> Pair<GpuBenchResult, GuardWatchWindow>,
+        settleFaults: suspend () -> FaultHit?,
+        restoreStock: suspend (Int?) -> Unit,
+        verifyLiveFvmap: suspend (Map<Int, Int>) -> String?,
+        waitForThermalHeadroom: suspend (Int, Int, String, CoreText, Float) -> SweepGuards.ClockSnapshot,
+        clearTimeline: () -> Unit
+    ): List<Int> {
+        var targetsUv = initialTargetsUv
+        val p2Base = if (phase2Only) 0.08f else 0.67f
+        val p2Span = if (phase2Only) 0.90f else 0.31f
+        // Capture stock-voltage golden reference BEFORE loading te_curve so frame-0
+        // UV artifacts and dropped draws are detected immediately on every Phase 2 clock.
+        restoreStock(profile.gpuMinKhz)
+        emit(
+            "Fase 2 · Validação 3D",
+            "Capturando referência 3D de fábrica...",
+            if (phase2Only) 0.06f else 0.66f,
+            CoreText.Res(CoreTextKey.SWEEP_PHASE_2),
+            CoreText.Res(CoreTextKey.SWEEP_DETAIL_P2_GOLDEN)
+        )
+        withContext(glDispatcher) { heavyRunner.open() }
+        val goldenCapture = withContext(glDispatcher) { heavyRunner.captureGolden() }
+        val cfg3d = heavyBench.config
+        val stock3dGolden = if (goldenCapture.ok && goldenCapture.goldenHash != null) {
+            log("[3D GOLDEN ${cfg3d.label}] hash=0x${goldenCapture.goldenHash.toULong().toString(16)} frames=${goldenCapture.frames} (fábrica)")
+            goldenCapture.goldenHash
+        } else {
+            log("WARN [3D GOLDEN ${cfg3d.label}] captura em fábrica falhou (${goldenCapture.error ?: "div=${goldenCapture.divergences}"}); usando autoverificação por clock")
+            null
+        }
+
+        /**
+         * (Re)loads `te_curve` with the current full curve and verifies live `fvmap` SRAM.
+         * Required after every guard trigger because `te_gguard` restores STOCK `fvmap`.
+         */
+        suspend fun loadFullCurve(): Boolean {
+            shell.exec("lsmod | grep -q '^te_curve ' && rmmod te_curve 2>/dev/null || true")
+            val r = shell.exec("insmod ${RootShell.shellQuote(curveKo)} g3d=${FvmapMath.formatStepsParam(plan.steps(targetsUv))}")
+            if (!r.isSuccess) return false
+            val expectedAll = targetsUv.indices.associateWith { targetsUv[it] }
+            val fvErr = verifyLiveFvmap(expectedAll)
+            if (fvErr != null) {
+                log("WARN loadFullCurve: $fvErr")
+                return false
+            }
+            return true
+        }
+
+        writeBreadcrumb(SweepCrash.Breadcrumb(phase = 2, khz = 0, mhz = 0, stage = SweepCrash.STAGE_LOAD, fingerprint = fp))
+        if (loadFullCurve()) {
+            clearTimeline()
+            log("--- Fase 2: Validacao 3D pesada (${cfg3d.label} Deferred PBR + ${cfg3d.lightCount} luzes + PCF 5x5 + Bloom + 100% hash vs fabrica + clock) ---")
+            val updated = results.toMutableList()
+            for ((pos, item) in updated.withIndex()) {
+                if (!coroutineContext.isActive) break
+                val target = measured[pos]
+                val khz = target.khz
+                val altKhz = target.validationAltKhz
+                val frac = p2Base + (pos.toFloat() / updated.size) * p2Span
+
+                var bumps = 0
+                var cooldownsUsed = 0
+                var validated = false
+                var frames = 0
+                var lastError = ""
+                while (coroutineContext.isActive) {
+                    val curUv = plan.voltageAt(target, targetsUv)
+                    val expectedClockUv = target.points.associateWith { targetsUv[it] }
+                    val suffix = if (bumps > 0) " (+$bumps)" else ""
+                    emit(
+                        "Fase 2 · Validação 3D",
+                        "${item.mhz} MHz @ ${mv(curUv)} mV$suffix",
+                        frac,
+                        CoreText.Res(CoreTextKey.SWEEP_PHASE_2),
+                        CoreText.Res(CoreTextKey.SWEEP_DETAIL_P2_STEP, item.mhz, mv(curUv), suffix)
+                    )
+
+                    // Poll BEFORE locking khz: if an unrelated fault fired while idle and
+                    // te_gguard restored stock fvmap, immediately reload te_curve before testing!
+                    val preHit = pollFaults(null)
+                    if (preHit != null) {
+                        log("  -> falha antes de ${item.mhz}MHz (${preHit.delta.summary()})")
+                        if (preHit.delta.fvmapRestoredByGuard || verifyLiveFvmap(expectedClockUv) != null) {
+                            log("  -> recarregando curva UV antes de testar ${item.mhz}MHz")
+                            if (!loadFullCurve()) {
+                                lastError = "erro insmod ao recarregar a curva"
+                                break
+                            }
+                        }
+                    }
+
+                    val preClk = readClockSnap()
+                    if (preClk.isThermallyThrottled() && preClk.isMaxCapped(khz) && cooldownsUsed < MAX_COOLDOWNS_PER_CLOCK) {
+                        cooldownsUsed++
+                        waitForThermalHeadroom(khz, item.mhz, "Fase 2 · Validação 3D", CoreText.Res(CoreTextKey.SWEEP_PHASE_2), frac)
+                    }
+
+                    writeBreadcrumb(
+                        SweepCrash.Breadcrumb(
+                            phase = 2, khz = khz, mhz = item.mhz, points = target.points.joinToString("+"),
+                            drop = plan.appliedDrop(target, targetsUv), margin = effectiveMargins[khz] ?: target.margin, uv = curUv,
+                            stage = SweepCrash.STAGE_VALIDATE, fingerprint = fp
+                        )
+                    )
+                    lockGpuFreq(khz, altKhz)
+
+                    // Any fault during lockGpuFreq (entering UV at khz) belongs to THIS clock!
+                    val lockHit = pollFaults(null)
+                    val lockFvErr = if (lockHit == null) verifyLiveFvmap(expectedClockUv) else null
+                    var r3d: GpuBenchResult? = null
+                    var clkVerdict: SweepGuards.ClockVerdict? = null
+                    var runHit: FaultHit? = lockHit
+                    var runFvErr: String? = lockFvErr
+                    var tempEndC: Double? = null
+
+                    if (runHit == null && runFvErr == null) {
+                        val clkBefore = readClockSnap()
+                        val stillActive = AtomicBoolean(true)
+                        val (benchRes, watch3d) = try {
+                            measureWatched {
+                                heavyRunner.measure(
+                                    durationMs = 4500L,
+                                    expectedGolden = stock3dGolden,
+                                    isActive = { stillActive.get() }
+                                )
+                            }
+                        } finally {
+                            stillActive.set(false)
+                        }
+                        val clkAfter = readClockSnap()
+                        tempEndC = clkAfter.tempC
+                        r3d = benchRes
+                        clkVerdict = SweepGuards.evaluateClockWindow(khz, clkBefore, clkAfter)
+                        runHit = pollFaults(watch3d)
+                        if (runHit == null) runFvErr = verifyLiveFvmap(expectedClockUv)
+                    }
+
+                    // Clock throttled without a GPU fault/render error: cool down on TMU cap and retry,
+                    // or reject validation (never approve a clock validated at a lower frequency!).
+                    if (runHit == null && runFvErr == null && r3d?.ok == true && clkVerdict != null && !clkVerdict.held) {
+                        if (clkVerdict.status == SweepGuards.ClockStatus.THERMAL_CAP && cooldownsUsed < MAX_COOLDOWNS_PER_CLOCK) {
+                            cooldownsUsed++
+                            log("[3D ${item.mhz}MHz ${mv(curUv)}mV] ${clkVerdict.reasonTag()}: esfriando e repetindo")
+                            waitForThermalHeadroom(khz, item.mhz, "Fase 2 · Validação 3D", CoreText.Res(CoreTextKey.SWEEP_PHASE_2), frac)
+                            continue
+                        }
+                        lastError = clkVerdict.reasonTag()
+                        log("[3D ${item.mhz}MHz ${mv(curUv)}mV] FAIL $lastError T=${fmtTemp(tempEndC)}")
+                        // Clock cap is external (SIOP/TMU/QoS), not fixed by raising UV steps.
+                        break
+                    }
+
+                    if (runHit == null && runFvErr == null && r3d?.ok == true) {
+                        // Keep curve active through sgpu's job timeout so late hangs blame this clock.
+                        emit(
+                            "Fase 2 · Validação 3D",
+                            "${item.mhz} MHz @ ${mv(curUv)} mV$suffix · conferindo a guarda",
+                            frac,
+                            CoreText.Res(CoreTextKey.SWEEP_PHASE_2),
+                            CoreText.Res(CoreTextKey.SWEEP_DETAIL_P2_GUARD, item.mhz, mv(curUv), suffix)
+                        )
+                        runHit = settleFaults()
+                        if (runHit == null) runFvErr = verifyLiveFvmap(expectedClockUv)
+                    }
+
+                    if (runHit == null && runFvErr == null && r3d?.ok == true) {
+                        validated = true
+                        frames = r3d.frames
+                        log(
+                            "[3D ${item.mhz}MHz ${mv(curUv)}mV] OK frames=${r3d.frames} (${"%.1f".format(r3d.ratePerSec)}fps) div=0 " +
+                                "res=${fmtPct(clkVerdict?.targetResidencyPct)} T=${fmtTemp(tempEndC)} g=+0"
+                        )
+                        break
+                    }
+
+                    lastError = when {
+                        runHit != null -> runHit.delta.summary().ifBlank { "guarda" }
+                        runFvErr != null -> runFvErr
+                        r3d != null -> r3d.error ?: "div=${r3d.divergences}"
+                        else -> "erro desconhecido"
+                    }
+                    log("[3D ${item.mhz}MHz ${mv(curUv)}mV] FAIL $lastError")
+
+                    // Recreate the persistent heavy 3D EGL context after a GPU reset or GL error.
+                    if (runHit != null || r3d?.error != null) {
+                        delay(600L)
+                        withContext(glDispatcher) {
+                            heavyRunner.close()
+                            heavyRunner.open()
+                        }
+                        pollFaults(null)
+                    }
+
+                    // Back off by 1 step on this clock's deepest point so the solved curve changes.
+                    val applied = plan.appliedDrop(target, targetsUv)
+                    if (applied <= 0 || bumps >= MAX_VALIDATION_BUMPS) break
+                    limits[khz] = minOf(limits[khz] ?: 0, applied - 1)
+                    targetsUv = plan.solve(limits)
+                    bumps++
+                    log("  -> +1 passo (${mv(plan.voltageAt(target, targetsUv))}mV) e revalida")
+                    writeBreadcrumb(SweepCrash.Breadcrumb(phase = 2, khz = 0, mhz = item.mhz, stage = SweepCrash.STAGE_LOAD, fingerprint = fp))
+                    if (!loadFullCurve()) {
+                        lastError = "erro insmod ao recarregar a curva"
+                        break
+                    }
+                }
+
+                if (!validated && coroutineContext.isActive) {
+                    // Failed even after retries (or could not hold target clock): revert to stock (safe).
+                    limits[khz] = 0
+                    targetsUv = plan.solve(limits)
+                    writeBreadcrumb(SweepCrash.Breadcrumb(phase = 2, khz = 0, mhz = item.mhz, stage = SweepCrash.STAGE_LOAD, fingerprint = fp))
+                    loadFullCurve()
+                    log("  -> ${item.mhz}MHz sem validação ($lastError): mantido em fábrica (${mv(target.stockUv)}mV)")
+                }
+
+                val finalUv = plan.voltageAt(target, targetsUv)
+                updated[pos] = item.copy(
+                    bestSafeMv = finalUv / 1000.0,
+                    dropSteps = -((target.stockUv - finalUv) / HardwareSpec.STEP_UV),
+                    validatedRender = validated,
+                    status = when {
+                        validated && bumps == 0 -> "validado 3D (${frames}q, 0 erros)"
+                        validated -> "validado 3D após +$bumps passo(s)"
+                        else -> "falhou 3D ($lastError) -> fábrica"
+                    },
+                    failedRender = !validated
+                )
+            }
+            // Backing off one clock may raise shared fvmap points used by others: refresh final voltages.
+            results.clear()
+            results.addAll(updated.mapIndexed { i, r ->
+                val finalUv = plan.voltageAt(measured[i], targetsUv)
+                r.copy(bestSafeMv = finalUv / 1000.0, dropSteps = -((measured[i].stockUv - finalUv) / HardwareSpec.STEP_UV))
+            })
+        } else {
+            log("WARN Fase 2 pulada: falha no insmod da curva completa")
+        }
+        return targetsUv
+    }
+
     suspend fun runFullAutoSweep(
         runValidation: Boolean = true,
+        phase2Only: Boolean = false,
         onProgress: (AutoSweepProgress) -> Unit
     ): AutoSweepProgress = withContext(Dispatchers.IO) {
         val allLogs = mutableListOf<String>()
@@ -233,21 +497,17 @@ class AutoSweepEngine(
             )
         }
 
-        fun mv(uv: Int) = "%.2f".format(uv / 1000.0)
-        fun fmtPct(p: Double?) = p?.let { "${"%.1f".format(it)}%" } ?: "-"
-        fun fmtTemp(t: Double?) = t?.let { "${"%.1f".format(it)}C" } ?: "${"%.1f".format(0.0)}C"
-
         val uname = runCatching { Os.uname().release }.getOrNull() ?: "unknown"
         val siopKv = SiopSync.kv(shell.exec(SiopSync.syncScript()).stdout)
-        val siopOff = siopKv["SIOP_FILE"] == "1"
+        val siopOff = SiopSync.disabled(siopKv["SIOP_FILE"])
         val siopPending = SiopSync.pending(siopKv)
         log("=== ExyVolt Auto-Sweep Log v${BuildConfig.VERSION_NAME} ===")
-        log("kernel=$uname siop=${if (!siopOff) "ON" else if (siopPending) "OFF-PENDING" else "OFF"} g3d_init=${"%.1f".format(readGpuTempC())}C")
+        log("kernel=$uname siop=${when { siopOff == null -> "UNKNOWN"; !siopOff -> "ON"; siopPending -> "OFF-PENDING"; else -> "OFF" }} g3d_init=${"%.1f".format(readGpuTempC())}C")
         prior?.let { log("WARN Auto-Sweep anterior interrompido: ${it.summary}") }
-        if (!siopOff) {
-            log("WARN SIOP ligado — desligue o switch SIOP no Painel para evitar teto termico!")
+        if (siopOff == false) {
+            log("WARN SIOP ligado — podem ocorrer limites térmicos de frequência.")
         } else if (siopPending) {
-            log("WARN SIOP desligado depois que o SDHMS abriu: ele segue limitando ate reiniciar (Aplicar agora no Raio-X)")
+            log("WARN SIOP pendente — SDHMS ainda não recarregou a configuração.")
         }
 
         val profile = ChipProfiles.current
@@ -263,6 +523,7 @@ class AutoSweepEngine(
             phaseUi = CoreText.Res(CoreTextKey.SWEEP_PHASE_PREPARING),
             labelUi = CoreText.Res(CoreTextKey.SWEEP_DETAIL_PREPARING)
         )
+        val savedCurveForReval = if (phase2Only) repo.loadUsableCurve() else null
         repo.disableGpuMods()
         val live = repo.readLiveFvmap()
         val g3d = live.points.filter { it.domain == "G3D" }.sortedBy { it.index }
@@ -279,7 +540,7 @@ class AutoSweepEngine(
             log("limites de reinício: " + crashCaps.caps.toSortedMap().entries.joinToString(" ") { "${it.key / 1000}MHz<=-${it.value}" })
         }
         log(
-            "plano: ${profile.name}, ${plan.targets.size} clocks, " +
+            "plano: ${profile.name}, ${plan.targets.size} clocks, piso_gpu=${mv(plan.gpuFloorUv)}mV, " +
                 if (plan is SweepPlan.PointSweep) "um ponto da fvmap por clock" else "clocks entre dois pontos medidos com os dois pontos juntos"
         )
         if (plan is SweepPlan.SegmentSweep) {
@@ -315,9 +576,14 @@ class AutoSweepEngine(
                 uiText = { CoreText.Res(CoreTextKey.SWEEP_ERR_GUARD_ARM, rGuard.stderrText) },
                 debugMessage = { "Falha ao armar te_gguard: ${rGuard.stderr}" }
             )
+            // Block userspace HyPer/SDHMS gpu_max_clock caps during the sweep while keeping
+            // kernel TMU, AFM, and SMPL_WARN hardware protections fully active.
+            if (runSuspendCatching { repo.isolateGpuMaxClockForTest(profile.gpuMaxKhz) }.getOrDefault(false)) {
+                log("clock_lock: isolated /sys/kernel/gpu/gpu_max_clock (0444 @ ${profile.gpuMaxKhz / 1000} MHz)")
+            }
 
-            // Open one persistent robust EGL context for all of Phase 1.
-            withContext(glDispatcher) { runner.open() }
+            // Open persistent robust EGL context for Phase 1 only when running full sweep.
+            if (!phase2Only) withContext(glDispatcher) { runner.open() }
 
             // Seed multi-layer fault baseline (te_gguard + gpu_info + pre-existing dmesg faults).
             var faultSnap = SweepGuards.parseFaultSnapshot(shell.exec(faultScript).stdout)
@@ -479,6 +745,27 @@ class AutoSweepEngine(
                 return snap
             }
 
+            if (phase2Only && savedCurveForReval != null) {
+                targetsUv = g3d.indices.map { i ->
+                    (g3d[i].origUv + savedCurveForReval.steps[i] * HardwareSpec.STEP_UV).coerceAtLeast(plan.gpuFloorUv)
+                }
+                log("=== Modo Revalidação Rápida (Fase 2 apenas sobre curva salva) ===")
+                for (target in plan.targets) {
+                    val curUv = plan.voltageAt(target, targetsUv)
+                    val drop = -((target.stockUv - curUv) / HardwareSpec.STEP_UV)
+                    if (drop < 0) {
+                        measured += target
+                        results += SweepPointResult(
+                            mhz = target.mhz,
+                            bestSafeMv = curUv / 1000.0,
+                            dropSteps = drop,
+                            validatedRender = false,
+                            status = "curva salva ($drop)"
+                        )
+                    }
+                }
+                log("clocks reduzidos para revalidar: ${results.size}/${plan.targets.size}")
+            } else {
             for ((pos, target) in plan.targets.withIndex()) {
                 if (!coroutineContext.isActive) break
                 val khz = target.khz
@@ -527,7 +814,7 @@ class AutoSweepEngine(
                 /** Expected live uV per fvmap point when testing [step] on [target]. */
                 fun expectedStepUv(step: Int): Map<Int, Int> =
                     target.points.associateWith { idx ->
-                        (g3d[idx].origUv - step * HardwareSpec.STEP_UV).coerceAtLeast(HardwareSpec.FLOOR_UV)
+                        (g3d[idx].origUv - step * HardwareSpec.STEP_UV).coerceAtLeast(plan.gpuFloorUv)
                     }
 
                 var st = 0
@@ -917,238 +1204,41 @@ class AutoSweepEngine(
             if (plan is SweepPlan.SegmentSweep) {
                 log("curva pelos clocks medidos: " + targetsUv.withIndex().joinToString(" ") { (i, uv) -> "$i:${mv(uv)}" })
             }
-
-            // === PHASE 2: FULL 1080p HEAVY 3D VALIDATION (SHARED WITH SILICON DNA) ===
-            if (runValidation && coroutineContext.isActive && results.isNotEmpty()) {
-                // Capture stock-voltage 1080p golden reference BEFORE loading te_curve so frame-0
-                // UV artifacts and dropped draws are detected immediately on every Phase 2 clock.
-                restoreStock(bounceKhz = profile.gpuMinKhz)
-                emit(
-                    "Fase 2 · Validação 3D",
-                    "Capturando referência 3D de fábrica...",
-                    0.66f,
-                    phaseUi = CoreText.Res(CoreTextKey.SWEEP_PHASE_2),
-                    labelUi = CoreText.Res(CoreTextKey.SWEEP_DETAIL_P2_GOLDEN)
-                )
-                withContext(glDispatcher) { heavyRunner.open() }
-                val goldenCapture = withContext(glDispatcher) { heavyRunner.captureGolden() }
-                val cfg3d = heavyBench.config
-                val stock3dGolden = if (goldenCapture.ok && goldenCapture.goldenHash != null) {
-                    log("[3D GOLDEN ${cfg3d.label}] hash=0x${goldenCapture.goldenHash.toULong().toString(16)} frames=${goldenCapture.frames} (fábrica)")
-                    goldenCapture.goldenHash
-                } else {
-                    log("WARN [3D GOLDEN ${cfg3d.label}] captura em fábrica falhou (${goldenCapture.error ?: "div=${goldenCapture.divergences}"}); usando autoverificação por clock")
-                    null
-                }
-
-                /**
-                 * (Re)loads `te_curve` with the current full curve and verifies live `fvmap` SRAM.
-                 * Required after every guard trigger because `te_gguard` restores STOCK `fvmap`.
-                 */
-                suspend fun loadFullCurve(): Boolean {
-                    shell.exec("lsmod | grep -q '^te_curve ' && rmmod te_curve 2>/dev/null || true")
-                    val r = shell.exec("insmod ${RootShell.shellQuote(curveKo)} g3d=${FvmapMath.formatStepsParam(plan.steps(targetsUv))}")
-                    if (!r.isSuccess) return false
-                    val expectedAll = targetsUv.indices.associateWith { targetsUv[it] }
-                    val fvErr = verifyLiveFvmap(expectedAll)
-                    if (fvErr != null) {
-                        log("WARN loadFullCurve: $fvErr")
-                        return false
-                    }
-                    return true
-                }
-
-                writeBreadcrumb(SweepCrash.Breadcrumb(phase = 2, khz = 0, mhz = 0, stage = SweepCrash.STAGE_LOAD, fingerprint = fp))
-                if (loadFullCurve()) {
-                    timeline.clear()
-                    log("--- Fase 2: Validacao 3D pesada (${cfg3d.label} Deferred PBR + ${cfg3d.lightCount} luzes + PCF 5x5 + Bloom + 100% hash vs fabrica + clock) ---")
-                    val updated = results.toMutableList()
-                    for ((pos, item) in updated.withIndex()) {
-                        if (!coroutineContext.isActive) break
-                        val target = measured[pos]
-                        val khz = target.khz
-                        val altKhz = target.validationAltKhz
-                        val frac = 0.67f + (pos.toFloat() / updated.size) * 0.31f
-
-                        var bumps = 0
-                        var cooldownsUsed = 0
-                        var validated = false
-                        var frames = 0
-                        var lastError = ""
-                        while (coroutineContext.isActive) {
-                            val curUv = plan.voltageAt(target, targetsUv)
-                            val expectedClockUv = target.points.associateWith { targetsUv[it] }
-                            val suffix = if (bumps > 0) " (+$bumps)" else ""
-                            emit(
-                                "Fase 2 · Validação 3D",
-                                "${item.mhz} MHz @ ${mv(curUv)} mV$suffix",
-                                frac,
-                                phaseUi = CoreText.Res(CoreTextKey.SWEEP_PHASE_2),
-                                labelUi = CoreText.Res(CoreTextKey.SWEEP_DETAIL_P2_STEP, item.mhz, mv(curUv), suffix)
-                            )
-
-                            // Poll BEFORE locking khz: if an unrelated fault fired while idle and
-                            // te_gguard restored stock fvmap, immediately reload te_curve before testing!
-                            val preHit = pollFaults()
-                            if (preHit != null) {
-                                log("  -> falha antes de ${item.mhz}MHz (${preHit.delta.summary()})")
-                                if (preHit.delta.fvmapRestoredByGuard || verifyLiveFvmap(expectedClockUv) != null) {
-                                    log("  -> recarregando curva UV antes de testar ${item.mhz}MHz")
-                                    if (!loadFullCurve()) {
-                                        lastError = "erro insmod ao recarregar a curva"
-                                        break
-                                    }
-                                }
-                            }
-
-                            val preClk = readClockSnap()
-                            if (preClk.isThermallyThrottled() && preClk.isMaxCapped(khz) && cooldownsUsed < MAX_COOLDOWNS_PER_CLOCK) {
-                                cooldownsUsed++
-                                waitForThermalHeadroom(khz, item.mhz, "Fase 2 · Validação 3D", CoreText.Res(CoreTextKey.SWEEP_PHASE_2), frac)
-                            }
-
-                            writeBreadcrumb(
-                                SweepCrash.Breadcrumb(
-                                    phase = 2, khz = khz, mhz = item.mhz, points = target.points.joinToString("+"),
-                                    drop = plan.appliedDrop(target, targetsUv), margin = effectiveMargins[khz] ?: target.margin, uv = curUv,
-                                    stage = SweepCrash.STAGE_VALIDATE, fingerprint = fp
-                                )
-                            )
-                            lockGpuFreq(khz, altKhz)
-
-                            // Any fault during lockGpuFreq (entering UV at khz) belongs to THIS clock!
-                            val lockHit = pollFaults()
-                            val lockFvErr = if (lockHit == null) verifyLiveFvmap(expectedClockUv) else null
-                            var r3d: GpuBenchResult? = null
-                            var clkVerdict: SweepGuards.ClockVerdict? = null
-                            var runHit: FaultHit? = lockHit
-                            var runFvErr: String? = lockFvErr
-                            var tempEndC: Double? = null
-
-                            if (runHit == null && runFvErr == null) {
-                                val clkBefore = readClockSnap()
-                                val stillActive = AtomicBoolean(true)
-                                val (benchRes, watch3d) = try {
-                                    measureWatched {
-                                        heavyRunner.measure(
-                                            durationMs = 4500L,
-                                            expectedGolden = stock3dGolden,
-                                            isActive = { stillActive.get() }
-                                        )
-                                    }
-                                } finally {
-                                    stillActive.set(false)
-                                }
-                                val clkAfter = readClockSnap()
-                                tempEndC = clkAfter.tempC
-                                r3d = benchRes
-                                clkVerdict = SweepGuards.evaluateClockWindow(khz, clkBefore, clkAfter)
-                                runHit = pollFaults(watch3d)
-                                if (runHit == null) runFvErr = verifyLiveFvmap(expectedClockUv)
-                            }
-
-                            // Clock throttled without a GPU fault/render error: cool down on TMU cap and retry,
-                            // or reject validation (never approve a clock validated at a lower frequency!).
-                            if (runHit == null && runFvErr == null && r3d?.ok == true && clkVerdict != null && !clkVerdict.held) {
-                                if (clkVerdict.status == SweepGuards.ClockStatus.THERMAL_CAP && cooldownsUsed < MAX_COOLDOWNS_PER_CLOCK) {
-                                    cooldownsUsed++
-                                    log("[3D ${item.mhz}MHz ${mv(curUv)}mV] ${clkVerdict.reasonTag()}: esfriando e repetindo")
-                                    waitForThermalHeadroom(khz, item.mhz, "Fase 2 · Validação 3D", CoreText.Res(CoreTextKey.SWEEP_PHASE_2), frac)
-                                    continue
-                                }
-                                lastError = clkVerdict.reasonTag()
-                                log("[3D ${item.mhz}MHz ${mv(curUv)}mV] FAIL $lastError T=${fmtTemp(tempEndC)}")
-                                // Clock cap is external (SIOP/TMU/QoS), not fixed by raising UV steps.
-                                break
-                            }
-
-                            if (runHit == null && runFvErr == null && r3d?.ok == true) {
-                                // Keep curve active through sgpu's job timeout so late hangs blame this clock.
-                                emit(
-                                    "Fase 2 · Validação 3D",
-                                    "${item.mhz} MHz @ ${mv(curUv)} mV$suffix · conferindo a guarda",
-                                    frac,
-                                    phaseUi = CoreText.Res(CoreTextKey.SWEEP_PHASE_2),
-                                    labelUi = CoreText.Res(CoreTextKey.SWEEP_DETAIL_P2_GUARD, item.mhz, mv(curUv), suffix)
-                                )
-                                runHit = settleFaults()
-                                if (runHit == null) runFvErr = verifyLiveFvmap(expectedClockUv)
-                            }
-
-                            if (runHit == null && runFvErr == null && r3d?.ok == true) {
-                                validated = true
-                                frames = r3d.frames
-                                log(
-                                    "[3D ${item.mhz}MHz ${mv(curUv)}mV] OK frames=${r3d.frames} (${"%.1f".format(r3d.ratePerSec)}fps) div=0 " +
-                                        "res=${fmtPct(clkVerdict?.targetResidencyPct)} T=${fmtTemp(tempEndC)} g=+0"
-                                )
-                                break
-                            }
-
-                            lastError = when {
-                                runHit != null -> runHit.delta.summary().ifBlank { "guarda" }
-                                runFvErr != null -> runFvErr
-                                r3d != null -> r3d.error ?: "div=${r3d.divergences}"
-                                else -> "erro desconhecido"
-                            }
-                            log("[3D ${item.mhz}MHz ${mv(curUv)}mV] FAIL $lastError")
-
-                            // Recreate the persistent heavy 3D EGL context after a GPU reset or GL error.
-                            if (runHit != null || r3d?.error != null) {
-                                delay(600L)
-                                withContext(glDispatcher) {
-                                    heavyRunner.close()
-                                    heavyRunner.open()
-                                }
-                                pollFaults()
-                            }
-
-                            // Back off by 1 step on this clock's deepest point so the solved curve changes.
-                            val applied = plan.appliedDrop(target, targetsUv)
-                            if (applied <= 0 || bumps >= MAX_VALIDATION_BUMPS) break
-                            limits[khz] = minOf(limits[khz] ?: 0, applied - 1)
-                            targetsUv = plan.solve(limits)
-                            bumps++
-                            log("  -> +1 passo (${mv(plan.voltageAt(target, targetsUv))}mV) e revalida")
-                            writeBreadcrumb(SweepCrash.Breadcrumb(phase = 2, khz = 0, mhz = item.mhz, stage = SweepCrash.STAGE_LOAD, fingerprint = fp))
-                            if (!loadFullCurve()) {
-                                lastError = "erro insmod ao recarregar a curva"
-                                break
-                            }
-                        }
-
-                        if (!validated && coroutineContext.isActive) {
-                            // Failed even after retries (or could not hold target clock): revert to stock (safe).
-                            limits[khz] = 0
-                            targetsUv = plan.solve(limits)
-                            writeBreadcrumb(SweepCrash.Breadcrumb(phase = 2, khz = 0, mhz = item.mhz, stage = SweepCrash.STAGE_LOAD, fingerprint = fp))
-                            loadFullCurve()
-                            log("  -> ${item.mhz}MHz sem validação ($lastError): mantido em fábrica (${mv(target.stockUv)}mV)")
-                        }
-
-                        val finalUv = plan.voltageAt(target, targetsUv)
-                        updated[pos] = item.copy(
-                            bestSafeMv = finalUv / 1000.0,
-                            dropSteps = -((target.stockUv - finalUv) / HardwareSpec.STEP_UV),
-                            validatedRender = validated,
-                            status = when {
-                                validated && bumps == 0 -> "validado 3D (${frames}q, 0 erros)"
-                                validated -> "validado 3D após +$bumps passo(s)"
-                                else -> "falhou 3D ($lastError) -> fábrica"
-                            },
-                            failedRender = !validated
-                        )
-                    }
-                    // Backing off one clock may raise shared fvmap points used by others: refresh final voltages.
-                    results.clear()
-                    results.addAll(updated.mapIndexed { i, r ->
-                        val finalUv = plan.voltageAt(measured[i], targetsUv)
-                        r.copy(bestSafeMv = finalUv / 1000.0, dropSteps = -((measured[i].stockUv - finalUv) / HardwareSpec.STEP_UV))
-                    })
-                } else {
-                    log("WARN Fase 2 pulada: falha no insmod da curva completa")
-                }
             }
+
+            // === PHASE 2: HEAVY 3D VALIDATION (SHARED WITH SILICON DNA) ===
+            if ((runValidation || phase2Only) && coroutineContext.isActive && results.isNotEmpty()) {
+                targetsUv = runPhase2Validation(
+                    profile = profile,
+                    plan = plan,
+                    curveKo = curveKo,
+                    fp = fp,
+                    phase2Only = phase2Only,
+                    glDispatcher = glDispatcher,
+                    heavyRunner = heavyRunner,
+                    results = results,
+                    measured = measured,
+                    limits = limits,
+                    effectiveMargins = effectiveMargins,
+                    initialTargetsUv = targetsUv,
+                    log = ::log,
+                    emit = { phase, label, frac, phaseUi, labelUi -> emit(phase, label, frac, phaseUi, labelUi) },
+                    readClockSnap = ::readClockSnap,
+                    pollFaults = ::pollFaults,
+                    measureWatched = ::measureWatched,
+                    settleFaults = ::settleFaults,
+                    restoreStock = ::restoreStock,
+                    verifyLiveFvmap = ::verifyLiveFvmap,
+                    waitForThermalHeadroom = ::waitForThermalHeadroom,
+                    clearTimeline = { timeline.clear() }
+                )
+            }
+
+
+
+
+
+
 
             // If cancelled between suspension points, never deliver a partial curve as completed.
             coroutineContext.ensureActive()
@@ -1190,7 +1280,8 @@ class AutoSweepEngine(
                         "echo 0 > $df/min_freq; echo 0 > $df/max_freq"
                 )
                 shell.exec("lsmod | grep -q '^te_gguard ' && rmmod te_gguard 2>/dev/null || true")
-                // Restore user-requested GPU clock bounds after releasing devfreq.
+                // Release userspace gpu_max_clock isolation and restore user-requested GPU clock bounds.
+                runCatching { repo.releaseGpuMaxClockIsolation() }
                 runCatching { repo.restoreGpuClockRequest() }
             }
         }

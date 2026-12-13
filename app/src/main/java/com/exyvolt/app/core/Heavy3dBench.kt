@@ -17,26 +17,26 @@ import kotlin.math.sin
  * generate realistic gaming-class GPU dynamic power (`C * V^2 * f`) and full-pipeline stability
  * stress across all Exynos Xclipse GPUs.
  *
- * Pipeline per frame (`2560 × 1440` native 1440p offscreen — exact 3DMark Wild Life resolution,
- * ~165 MB active working set so the workload stays ~98% GPU-bound at 40–65 FPS on flagships with
- * minimal CPU submission jitter):
+ * Pipeline per frame (`2048 × 1152` flagship 1152p / `1920 × 1080` midrange 1080p offscreen —
+ * calibrated to match 3DMark Wild Life Extreme's ~12–13 W sustained power envelope on Exynos
+ * flagships so top clocks hold steady without hitting FurMark-class brownout draw):
  *  1. **Compute Pass**: 16,384-element particle & light simulation (`256 × 64` threads) using LDS
- *     `shared` reduction into SSBOs (`particles` + 48 dynamic clustered omni lights).
+ *     `shared` reduction into SSBOs (`particles` + 24 flagship / 20 midrange dynamic clustered lights).
  *  2. **Shadow Map Pass**: `1024 × 1024` `DEPTH_COMPONENT24` pass rendering 65,536 3D triangles
  *     (displaced canyon terrain + 128 metallic monoliths/spheres) from the directional sun frustum.
- *  3. **Deferred G-Buffer MRT Pass**: `2560 × 1440` × 3 MRTs (`RGBA8` Albedo/Metal, `RGBA16F`
+ *  3. **Deferred G-Buffer MRT Pass**: Full-res × 3 MRTs (`RGBA8` Albedo/Metal, `RGBA16F`
  *     Normal/Rough, `RGBA16F` Emissive/AO) + `D24` depth, sampling two `1024 × 1024` mipmapped
  *     procedural PBR textures (exceeding L1/L2 cache to exercise memory bandwidth).
- *  4. **Deferred Clustered PBR Pass**: Fullscreen `2560 × 1440` `RGBA16F` pure-rasterization
- *     shading pass with 25-tap (5×5) PCF directional shadow, dual-lobe Cook-Torrance GGX PBR across
- *     sun + 48 dynamic SSBO lights + hemisphere IBL reflection, and analytical height fog.
+ *  4. **Deferred Clustered PBR Pass**: Fullscreen `RGBA16F` pure-rasterization shading pass with
+ *     25-tap (5×5) PCF directional shadow, dual-lobe Cook-Torrance GGX PBR across sun + dynamic
+ *     SSBO lights + hemisphere IBL reflection, and analytical height fog.
  *  5. **Transparent Particles + Separable Bloom + ACES Composite**: 4,096 depth-tested alpha
- *     particle quads over HDR, 3-pass separable `1280 × 720` `RGBA16F` Gaussian bloom, and final
- *     heat-distortion + ACES Filmic tone-mapping composite to `2560 × 1440` `RGBA8`.
+ *     particle quads over HDR, 3-pass separable half-res `RGBA16F` Gaussian bloom, and final
+ *     heat-distortion + ACES Filmic tone-mapping composite to full-res `RGBA8`.
  *  6. **100%-Pixel Verification Compute Hash (every `checkEvery` frames, canonical phase 0)**:
- *     `160 × 90` workgroups (`16 × 16` threads) fold every single pixel of the 3.69 MP output via
- *     LDS FNV-1a + per-tile variance mask into a 115 KB SSBO, rejecting blank/uniform frames and
- *     catching single-bit render corruptions against the stock-voltage golden hash.
+ *     `128 × 72` flagship / `120 × 68` midrange workgroups (`16 × 16` threads) fold every single
+ *     pixel of the final output via LDS FNV-1a + per-tile variance mask into an SSBO, rejecting
+ *     blank/uniform frames and catching single-bit render corruptions against the stock golden hash.
  */
 class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
 
@@ -56,8 +56,8 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
 
         companion object {
             fun forTier(tier: Heavy3dTier): Config = when (tier) {
-                Heavy3dTier.FLAGSHIP -> Config(WIDTH, HEIGHT, LIGHT_COUNT, "1440p")
-                Heavy3dTier.MIDRANGE -> Config(1920, 1080, 32, "1080p")
+                Heavy3dTier.FLAGSHIP -> Config(WIDTH, HEIGHT, LIGHT_COUNT, "1152p")
+                Heavy3dTier.MIDRANGE -> Config(1920, 1080, 20, "1080p")
             }
         }
     }
@@ -65,8 +65,8 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
     val config: Config = Config.forTier(tier)
 
     companion object {
-        const val WIDTH = 2560
-        const val HEIGHT = 1440
+        const val WIDTH = 2048
+        const val HEIGHT = 1152
         const val BLOOM_WIDTH = WIDTH / 2
         const val BLOOM_HEIGHT = HEIGHT / 2
         const val SHADOW_SIZE = 1024
@@ -79,11 +79,11 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
         const val PARTICLE_GROUPS = 256
         const val PARTICLE_COUNT = PARTICLE_GROUPS * 64 // 16,384
         const val DRAWN_PARTICLES = 4096
-        const val LIGHT_COUNT = 48
+        const val LIGHT_COUNT = 24
         const val HASH_TILE = 16
-        val HASH_GROUPS_X = (WIDTH + HASH_TILE - 1) / HASH_TILE   // 160
-        val HASH_GROUPS_Y = (HEIGHT + HASH_TILE - 1) / HASH_TILE  // 90
-        val HASH_TILE_COUNT = HASH_GROUPS_X * HASH_GROUPS_Y       // 14,400
+        val HASH_GROUPS_X = (WIDTH + HASH_TILE - 1) / HASH_TILE   // 128
+        val HASH_GROUPS_Y = (HEIGHT + HASH_TILE - 1) / HASH_TILE  // 72
+        val HASH_TILE_COUNT = HASH_GROUPS_X * HASH_GROUPS_Y       // 9,216
 
         /**
          * Folds the per-tile `(hash, varianceMask)` pairs read back from `hashSsbo` into a 64-bit

@@ -22,7 +22,8 @@ data class TelemetrySnapshot(
     val rootAvailable: Boolean,
     val kernelRelease: String,
     val activeModules: List<String>,
-    val siopDisabled: Boolean,
+    /** Configured SDHMS marker, or null before a successful read. */
+    val siopDisabled: Boolean?,
     val gpuCurKhz: String,
     val gpuSysfsMhz: String,
     val gpuMinKhz: String,
@@ -43,7 +44,8 @@ data class TelemetrySnapshot(
     /** Counters for per-block power modeling (null without root or if unavailable). */
     val power: PowerCounters? = null,
     /** True when live `te_curve` carries active GPU (`g3d=`) undervolt steps. */
-    val gpuCurveActive: Boolean = false
+    val gpuCurveActive: Boolean = false,
+    val cpuCurveActive: Boolean? = null
 ) {
     /** Effective GPU clock (devfreq -> /sys/kernel/gpu/gpu_clock -> Idle). */
     val gpuEffectiveMhz: String
@@ -147,7 +149,12 @@ class KernelRepository(
     private companion object {
         /** Kernel load-test order: read-only modules first, te_gguard (kprobe) last. */
         val TEST_ORDER = listOf("te_rail", "te_asv", "te_curve", "te_gguard")
+        const val GPU_MAX_CLOCK_PATH = "/sys/kernel/gpu/gpu_max_clock"
+        val OCTAL_MODE_RE = Regex("^0?[0-7]{3}$")
     }
+
+    /** Marker persisted across process deaths so a crash during a test restores gpu_max_clock mode. */
+    private val gpuMaxIsolationMarker: File get() = File(cacheDir, "gpu_max_isolated.txt")
 
     @Volatile
     private var g3dTempPath: String? = null
@@ -163,7 +170,8 @@ class KernelRepository(
         val dir = HardwareSpec.THERMAL_DIR
         val idx = shell.exec(
             "for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do " +
-                "[ \"$(cat $dir/thermal_zone${'$'}i/type 2>/dev/null)\" = \"${HardwareSpec.G3D_THERMAL_TYPE}\" ] && echo ${'$'}i && break; done"
+                "t=; read -r t 2>/dev/null < $dir/thermal_zone${'$'}i/type; " +
+                "[ \"${'$'}t\" = \"${HardwareSpec.G3D_THERMAL_TYPE}\" ] && echo ${'$'}i && break; done"
         ).stdout.trim().toIntOrNull() ?: return null
         return "$dir/thermal_zone$idx/temp".also { g3dTempPath = it }
     }
@@ -215,7 +223,7 @@ class KernelRepository(
                 rootAvailable = false,
                 kernelRelease = kernel,
                 activeModules = emptyList(),
-                siopDisabled = false,
+                siopDisabled = null,
                 gpuCurKhz = "-",
                 gpuSysfsMhz = "-",
                 gpuMinKhz = "-",
@@ -281,7 +289,7 @@ class KernelRepository(
             rootAvailable = true,
             kernelRelease = kernel,
             activeModules = mods,
-            siopDisabled = kv["SIOP"] == "1",
+            siopDisabled = SiopSync.disabled(kv["SIOP"]),
             gpuCurKhz = kv["GPU_CUR"] ?: "-",
             gpuSysfsMhz = kv["GPU_SYSFS"] ?: "-",
             gpuMinKhz = kv["GPU_MIN"] ?: "-",
@@ -300,7 +308,12 @@ class KernelRepository(
             batteryPowerW = powerW,
             batterySlateMode = kv["BAT_SLATE"] == "1",
             power = power,
-            gpuCurveActive = gpuCurveActive
+            gpuCurveActive = gpuCurveActive,
+            cpuCurveActive = if ("te_curve" !in mods) false else when (kv["CURVE_CPU"]) {
+                "1" -> true
+                "0" -> false
+                else -> null
+            }
         )
     }
 
@@ -547,11 +560,35 @@ class KernelRepository(
     }
 
 
-    private suspend fun unloadConflictingGpu() {
-        val cmd = HardwareSpec.CONFLICTING_GPU_MODULES.joinToString("; ") { m ->
-            "lsmod | grep -q '^$m ' && rmmod $m || true"
+    /** GPU-only operations must never unload a shared module carrying manual CPU settings. */
+    suspend fun ensureGpuOnlyCurve() {
+        val keys = ChipProfiles.current.clusters.joinToString(" ") { it.key }
+        val check = shell.exec(
+            """
+            (
+              if [ -d /sys/module/te_curve ]; then
+                for key in $keys; do
+                  value=$(cat /sys/module/te_curve/parameters/${'$'}key) || exit 1
+                  case "${'$'}value" in *[!0,]*) exit 1 ;; esac
+                done
+              fi
+              echo OK
+            )
+            """.trimIndent()
+        )
+        coreRequire(check.isSuccess && check.stdout.trim() == "OK",
+            { CoreText.Res(CoreTextKey.REPO_CPU_CURVE_PROTECTED) }) { "Cannot exclude active CPU curve" }
+    }
+
+    private suspend fun unloadConflictingGpu(includeCpu: Boolean = false) {
+        if (!includeCpu) ensureGpuOnlyCurve()
+        val modules = HardwareSpec.CONFLICTING_GPU_MODULES.joinToString(" ")
+        val result = shell.exec(
+            "( for m in $modules; do if [ -d /sys/module/\$m ]; then rmmod \$m || exit 1; fi; done )"
+        )
+        coreRequire(result.isSuccess, { CoreText.Res(CoreTextKey.REPO_LEGACY_UNLOAD_FAIL, result.stderrText) }) {
+            "Module unload failed: ${result.stderr}"
         }
-        shell.exec(cmd)
     }
 
     /** Conflicting third-party GPU modules currently loaded (ExyVolt modules are excluded). */
@@ -670,13 +707,16 @@ class KernelRepository(
     /** Saved user clock range for a domain ("G3D" or cpufreq policy) in this boot, if any. */
     fun clockRequest(key: String): ClockRequests.Request? = loadClockRequests()[key]
 
+    fun profileClockRequests(domains: List<ClockDomainCaps>): Map<String, ClockRequests.Request> =
+        ClockRequests.forProfile(domains, loadClockRequests())
+
     private fun updateClockRequests(change: (MutableMap<String, ClockRequests.Request>) -> Unit) {
         val hash = bootHash ?: return
         synchronized(clockRequestsLock) {
             val map = loadClockRequests().toMutableMap()
             val before = map.toMap()
             change(map)
-            if (map != before) runCatching { clockRequestsFile.writeText(ClockRequests.encode(hash, map)) }
+            if (map != before) runCatching { clockRequestsFile.writeAtomicText(ClockRequests.encode(hash, map)) }
         }
     }
 
@@ -693,7 +733,12 @@ class KernelRepository(
         FvmapMath.parseCurvaText(curvaText)
         shell.exec("mkdir -p ${RootShell.shellQuote(dataDir)}")
         backupCurva()
-        val res = shell.writeFile(curvaPath, curvaText)
+        val temp = "$curvaPath.new"
+        ProbePolicy.assertWritablePath(curvaPath)
+        val write = shell.writeFile(temp, curvaText)
+        val res = if (write.isSuccess) {
+            shell.exec("mv -f ${RootShell.shellQuote(temp)} ${RootShell.shellQuote(curvaPath)}")
+        } else write
         coreRequire(
             res.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.REPO_CURVA_SAVE_FAILED, res.stderrText) },
@@ -735,7 +780,7 @@ class KernelRepository(
      * Verifies [raw] may be applied to this GPU: must originate from Sweep (Auto-Sweep or manual
      * Advanced) and, if fingerprinted, match the live stock fvmap.
      */
-    private fun requireUsableCurva(raw: String, liveG3d: List<FvPoint>): List<CurvaPoint> {
+    fun requireUsableCurva(raw: String, liveG3d: List<FvPoint>): List<CurvaPoint> {
         val src = FvmapMath.detectCurvaSource(raw)
         coreRequire(
             src.calibrated,
@@ -761,7 +806,10 @@ class KernelRepository(
             uiText = { CoreText.Res(CoreTextKey.REPO_CURVA_FINGERPRINT_MISMATCH) },
             debugMessage = { "Esta curva foi medida com outra tabela de fábrica (outro chip ou outro firmware). Rode o Sweep de novo." }
         )
-        return FvmapMath.parseCurvaText(raw)
+        val curve = FvmapMath.parseCurvaText(raw)
+        coreRequire(FvmapMath.matchesTable(liveG3d, curve),
+            { CoreText.Res(CoreTextKey.REPO_CURVA_FINGERPRINT_MISMATCH) }) { "G3D table mismatch" }
+        return curve
     }
 
     suspend fun readLiveFvmap(): ParsedFvTable {
@@ -781,32 +829,55 @@ class KernelRepository(
     }
 
 
-    /**
-     * Applies the GPU UV curve armed with te_gguard. Without argument uses curva.txt; with
-     * [curvaText] applies it WITHOUT saving (caller saves only after 15 s confirmation).
-     */
-    suspend fun applyGpuCurve(curvaText: String? = null): CoreText {
-        val raw = curvaText ?: shell.readFile(curvaPath) ?: coreError(CoreTextKey.REPO_CURVA_MISSING, NO_CURVE_MESSAGE)
-        unloadConflictingGpu()
-        val g3d = readLiveFvmap().points.filter { it.domain == "G3D" }
-        val curva = requireUsableCurva(raw, g3d)
-        val spec = FvmapMath.formatStepsParam(FvmapMath.computeCurveSteps(g3d, curva))
+    suspend fun liveCurves(): List<FvPoint> =
+        ProfileCurves.capture(readLiveFvmap().points, ChipProfiles.current)
 
-        val guardKo = resolveModulePath("te_gguard")
-        val curveKo = resolveModulePath("te_curve")
-        val rGuard = insmodDiagnosed("te_gguard", guardKo)
-        coreRequire(rGuard.isSuccess, { insmodErrorUi("te_gguard", rGuard) }) { insmodError("te_gguard", rGuard) }
-
-        val rCurve = insmodDiagnosed("te_curve", curveKo, "g3d=$spec")
-        if (!rCurve.isSuccess) {
-            shell.exec("rmmod te_gguard 2>/dev/null || true")
-            coreError(
-                CoreText.Res(CoreTextKey.REPO_CURVA_INSMOD_GUARD_UNLOADED, insmodErrorUi("te_curve", rCurve)),
-                "${insmodError("te_curve", rCurve)} (guarda descarregada)"
-            )
+    fun planCurves(before: List<FvPoint>, cpu: List<FvPoint>?, raw: String?): List<FvPoint> {
+        val gpu = before.filter { it.domain == "G3D" }
+        val steps = if (raw == null) List(gpu.size) { 0 } else {
+            val targets = requireUsableCurva(raw, gpu)
+            val offsets = FvmapMath.computeCurveSteps(gpu, targets)
+            coreRequire(gpu.indices.all { i ->
+                gpu[i].origUv + offsets[i] * HardwareSpec.STEP_UV == targets[i].targetUv
+            }, { CoreText.Res(CoreTextKey.PROFILE_TABLE_INVALID) }) { "GPU curve cannot be represented exactly" }
+            offsets
         }
-        cycleGpuDevfreq(ChipProfiles.current.gpuMaxKhz)
-        return CoreText.Res(CoreTextKey.REPO_CURVA_APPLIED_GUARD, spec)
+        return ProfileCurves.target(before, cpu, steps, ChipProfiles.current)
+    }
+
+    /** Replace the shared module once, carrying every active domain across GPU-only changes. */
+    suspend fun replaceCurves(before: List<FvPoint>, next: List<FvPoint>) {
+        if (before == next) return
+        val changes = ProfileCurves.changedDomains(before, next)
+        try {
+            installAndCheck(next, changes)
+        } catch (failure: Exception) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                installAndCheck(before, changes)
+            }
+            throw failure
+        }
+    }
+
+    suspend fun restoreCurves(before: List<FvPoint>) {
+        val current = liveCurves()
+        if (current == before) return
+        val restored = ProfileCurves.target(current, before.filter { it.domain != "G3D" },
+            before.filter { it.domain == "G3D" }.map { it.deltaSteps }, ChipProfiles.current)
+        coreRequire(restored == before, { CoreText.Res(CoreTextKey.PROFILE_TABLE_INVALID) }) { "Stock table changed" }
+        installAndCheck(before, ProfileCurves.changedDomains(current, before))
+    }
+
+    private suspend fun installAndCheck(rows: List<FvPoint>, changes: Set<String>) {
+        if (rows.any { it.deltaSteps < 0 }) {
+            applyManualCurves(ProfileCurves.steps(rows), changes)
+        } else {
+            unloadConflictingGpu(includeCpu = true)
+            cycleChangedDomains(changes)
+        }
+        coreRequire(liveCurves() == rows, { CoreText.Res(CoreTextKey.PROFILE_TABLE_INVALID) }) {
+            "Voltage readback differs from requested profile"
+        }
     }
 
     // --- Silicon DNA: fine-grained GPU control during Stock vs UV test ---
@@ -835,19 +906,20 @@ class KernelRepository(
     private val stepsParamRe = Regex("^-?\\d+(,-?\\d+)*$")
 
     suspend fun snapshotGpuForTest(): GpuTestSnapshot {
+        ensureGpuOnlyCurve()
         val df = HardwareSpec.GPU_DEVFREQ_DIR
         val out = shell.exec(
             """
             if grep -q '^te_curve ' /proc/modules; then
               echo CURVE=1
-              for p in g3d cl0 cl1 cl2 cl3; do echo "P_${'$'}p=$(cat /sys/module/te_curve/parameters/${'$'}p 2>/dev/null)"; done
+              for p in g3d cl0 cl1 cl2 cl3; do v=; read -r v 2>/dev/null < /sys/module/te_curve/parameters/${'$'}p; echo "P_${'$'}p=${'$'}v"; done
             else
               echo CURVE=0
             fi
             grep -q '^te_gguard ' /proc/modules && echo GUARD=1 || echo GUARD=0
-            echo "MIN=$(cat $df/min_freq 2>/dev/null)"
-            echo "MAX=$(cat $df/max_freq 2>/dev/null)"
-            echo "AVAIL=$(cat $df/available_frequencies 2>/dev/null)"
+            v=; read -r v 2>/dev/null < $df/min_freq; echo "MIN=${'$'}v"
+            v=; read -r v 2>/dev/null < $df/max_freq; echo "MAX=${'$'}v"
+            a=; while read -r l || [ -n "${'$'}l" ]; do a="${'$'}a${'$'}l "; done 2>/dev/null < $df/available_frequencies; echo "AVAIL=${'$'}a"
             """.trimIndent()
         ).stdout
         val kv = out.lines().mapNotNull { ln ->
@@ -868,12 +940,72 @@ class KernelRepository(
         )
     }
 
-    /** Prepares test state: only te_gguard loaded (te_curve unloaded = stock voltage). */
-    suspend fun prepareGpuForTest() {
+    /**
+     * Temporarily uncovers and write-locks `/sys/kernel/gpu/gpu_max_clock` (`0444`) while an
+     * active GPU benchmark or Auto-Sweep runs.
+     *
+     * This blocks userspace HyPer/SDHMS (`uid=1000`, which has no `CAP_DAC_OVERRIDE`) from
+     * injecting thermal/scenario caps through `exynos_ski_gpu_max_qos`, while leaving every
+     * kernel-internal hardware protection intact (`exynos_tmu_gpu_max_qos`, `exynos_afm_gpu_max_qos`,
+     * and `sec_pm_smpl_warn` never touch sysfs). Always paired with [releaseGpuMaxClockIsolation].
+     */
+    suspend fun isolateGpuMaxClockForTest(maxKhz: Int): Boolean {
+        if (maxKhz <= 0) return false
+        ProbePolicy.assertWritablePath(GPU_MAX_CLOCK_PATH)
+        val p = GPU_MAX_CLOCK_PATH
+        val probe = shell.exec(
+            "( if [ -e $p ]; then " +
+                "m=\$(stat -c %a $p 2>/dev/null || echo 644); echo \"MODE=\$m\"; " +
+                "chmod 0644 $p 2>/dev/null; " +
+                "echo $maxKhz > $p 2>/dev/null && chmod 0444 $p 2>/dev/null && echo OK=1 || echo OK=0; " +
+                "else echo OK=0; fi )"
+        ).stdout
+        val ok = probe.lineSequence().any { it.trim() == "OK=1" }
+        if (ok && !gpuMaxIsolationMarker.exists()) {
+            val prev = probe.lineSequence()
+                .firstOrNull { it.startsWith("MODE=") }
+                ?.substringAfter('=')
+                ?.trim()
+                ?.takeIf { OCTAL_MODE_RE.matches(it) && it != "444" && it != "0444" }
+                ?: "644"
+            runCatching { gpuMaxIsolationMarker.writeText(prev) }
+        }
+        return ok
+    }
+
+    /**
+     * Restores `/sys/kernel/gpu/gpu_max_clock` permissions after a test ends (or on app startup
+     * following a crash during a test). Idempotent and safe to call even if never isolated.
+     */
+    suspend fun releaseGpuMaxClockIsolation() {
+        val marker = gpuMaxIsolationMarker
+        val savedMode = runCatching {
+            if (marker.exists()) marker.readText().trim() else null
+        }.getOrNull()
+            ?.takeIf { OCTAL_MODE_RE.matches(it) && it != "444" && it != "0444" }
+        val p = GPU_MAX_CLOCK_PATH
+        if (marker.exists()) {
+            val mode = savedMode ?: "644"
+            shell.exec("[ -e $p ] && chmod $mode $p 2>/dev/null || true")
+            runCatching { marker.delete() }
+        } else {
+            // Crash fallback if cache was cleared while node remained 0444.
+            shell.exec(
+                "( if [ -e $p ]; then " +
+                    "m=\$(stat -c %a $p 2>/dev/null || echo ''); " +
+                    "[ \"\$m\" = \"444\" ] && chmod 0644 $p 2>/dev/null || true; " +
+                    "fi )"
+            )
+        }
+    }
+
+    /** Prepares test state: only te_gguard loaded (te_curve unloaded = stock voltage) and HyPer isolated. */
+    suspend fun prepareGpuForTest(): Boolean {
         unloadConflictingGpu()
         val guardKo = resolveModulePath("te_gguard")
         val r = insmodDiagnosed("te_gguard", guardKo)
         coreRequire(r.isSuccess, { insmodErrorUi("te_gguard", r) }) { insmodError("te_gguard", r) }
+        return runSuspendCatching { isolateGpuMaxClockForTest(ChipProfiles.current.gpuMaxKhz) }.getOrDefault(false)
     }
 
     /**
@@ -941,6 +1073,8 @@ class KernelRepository(
         } else if (!snap.guardLoaded) {
             shell.exec("lsmod | grep -q '^te_gguard ' && rmmod te_gguard || true")
         }
+        // Release userspace gpu_max_clock isolation before restoring clock bounds.
+        runSuspendCatching { releaseGpuMaxClockIsolation() }
         // Trigger DVFS transition so restored voltage applies, then restore prior clock bounds.
         cycleGpuDevfreq()
         val avail = snap.availableKhz
@@ -1033,6 +1167,7 @@ class KernelRepository(
      * when multimedia/AI writes `/sys/kernel/gpu/gpu_mm_min_clock`.
      */
     suspend fun setGpuGovernor(governor: String): CoreText {
+        require(governor == GpuGovernorInfo.SGPU_DEVFREQ_GOVERNOR)
         val res = shell.writeFile("${HardwareSpec.GPU_DEVFREQ_DIR}/governor", governor)
         coreRequire(
             res.isSuccess,
@@ -1121,8 +1256,8 @@ class KernelRepository(
         val notes = mutableListOf<String>()
         val noteTexts = mutableListOf<CoreText>()
         val chipRaw = shell.exec(
-            "for f in product_id evt_ver lot_id; do echo \"\$f=\$(cat /sys/devices/system/chip-id/\$f 2>/dev/null)\"; done; " +
-                "echo \"soc_id=\$(cat /sys/devices/soc0/soc_id 2>/dev/null)\"; echo \"bl=\$(getprop ro.boot.bootloader)\""
+            "for f in product_id evt_ver lot_id; do v=; read -r v 2>/dev/null < /sys/devices/system/chip-id/\$f; echo \"\$f=\$v\"; done; " +
+                "v=; read -r v 2>/dev/null < /sys/devices/soc0/soc_id; echo \"soc_id=\$v\"; echo \"bl=\$(getprop ro.boot.bootloader)\""
         ).stdout
         val chip = mutableMapOf<String, String>()
         chipRaw.lineSequence().forEach { line ->
@@ -1314,7 +1449,10 @@ class KernelRepository(
     }
 
 
-    suspend fun applyManualCurves(deltasByDomain: Map<String, List<Int>>): CoreText {
+    private suspend fun applyManualCurves(
+        deltasByDomain: Map<String, List<Int>>,
+        changed: Set<String>
+    ): CoreText {
         // te_curve domain -> module parameter (e.g. CPUCL2 is cl3 on 2400, cl2 on 2600).
         val paramMap = ChipProfiles.current.curveParams
         val activeParams = mutableListOf<String>()
@@ -1340,7 +1478,7 @@ class KernelRepository(
             debugMessage = { "Nenhum ponto alterado (todos em 0 passos)." }
         )
 
-        unloadConflictingGpu()
+        unloadConflictingGpu(includeCpu = true)
         val guardLoaded = if ("G3D" in touchedDomains) {
             val guardKo = resolveModulePath("te_gguard")
             val rg = insmodDiagnosed("te_gguard", guardKo)
@@ -1355,17 +1493,21 @@ class KernelRepository(
             coreError(insmodErrorUi("te_curve", rc), insmodError("te_curve", rc))
         }
 
-        if ("G3D" in touchedDomains) cycleGpuDevfreq()
-        val cycled = HardwareSpec.CPU_CLUSTERS.filter { it.domainName in touchedDomains }
+        cycleChangedDomains(changed)
+        return CoreText.Res(CoreTextKey.REPO_MANUAL_APPLIED, touchedDomains.joinToString(", "))
+    }
+
+    private suspend fun cycleChangedDomains(changes: Set<String>) {
+        if ("G3D" in changes) cycleGpuDevfreq()
+        val cycled = HardwareSpec.CPU_CLUSTERS.filter { it.domainName in changes }
         if (cycled.isNotEmpty()) {
             val cool = readCooling()
             cycled.forEach { cycleCpuCluster(it, cool) }
         }
-        return CoreText.Res(CoreTextKey.REPO_MANUAL_APPLIED, touchedDomains.joinToString(", "))
     }
 
     suspend fun revertManualCurves(): CoreText {
-        unloadConflictingGpu()
+        unloadConflictingGpu(includeCpu = true)
         cycleGpuDevfreq()
         val cool = readCooling()
         HardwareSpec.CPU_CLUSTERS.forEach { cycleCpuCluster(it, cool) }
@@ -1397,9 +1539,9 @@ class KernelRepository(
         val res = siopShell.exec(SiopSync.restartScript(disable))
         val r = SiopSync.parseRestart(res.stdout)
         coreRequire(
-            r.fileOk,
+            res.isSuccess && r.verified(disable),
             uiText = {
-                val err = if (res.stderr.isBlank() && res.stderrUi == null) CoreText.Res(CoreTextKey.REPO_SHELL_NO_REPLY) else res.stderrText
+                val err = if (res.stderr.isBlank() && res.stderrUi == null) CoreText.Res(CoreTextKey.SIOP_UNVERIFIED) else res.stderrText
                 CoreText.Res(CoreTextKey.REPO_SIOP_FAILED, err)
             },
             debugMessage = { "Falha ao alterar SIOP: ${res.stderr.ifBlank { "sem resposta do shell" }}" }
@@ -1421,13 +1563,13 @@ class KernelRepository(
         // Marker must not contain `tag`, otherwise grep would match the marker itself.
         val marker = "exyvolt_diag_mark_${System.nanoTime()}"
         val cmd = """
-            lsmod | grep -q '^$modName ' && rmmod $modName 2>/dev/null || true
-            echo '$marker' > /dev/kmsg 2>/dev/null
-            N=$(dmesg | wc -l)
+            if grep -q '^$modName ' /proc/modules; then rmmod $modName 2>/dev/null || true; fi
+            echo '$marker' > /dev/kmsg 2>/dev/null || true
             insmod ${RootShell.shellQuote(ko)} || { rc=${'$'}?; dmesg | tail -n 80 | grep -F '$modName: ' | tail -n 3 >&2; exit ${'$'}rc; }
-            OUT=$(dmesg | sed -n '/$marker/,${'$'}p')
-            [ -z "${'$'}OUT" ] && OUT=$(dmesg | tail -n +$((N + 1)))
-            echo "${'$'}OUT" | grep '$tag'
+            TAIL=${'$'}(dmesg | tail -n 320)
+            OUT=${'$'}(printf '%s\n' "${'$'}TAIL" | sed -n '/$marker/,${'$'}p')
+            [ -z "${'$'}OUT" ] && OUT="${'$'}TAIL"
+            printf '%s\n' "${'$'}OUT" | grep -F '$tag' || true
             rmmod $modName 2>/dev/null || true
         """.trimIndent()
         val res = shell.exec(cmd)
@@ -1466,151 +1608,18 @@ class KernelRepository(
         return BatteryMath.parse(kv, cisd, daily)
     }
 
-    suspend fun getKsuStatus(): KsuModuleStatus {
-        val m = HardwareSpec.KSU_MOD_DIR
-        // Single su call for full boot-module status.
-        val out = shell.exec(
-            """
-            echo "EXISTS=$([ -d $m ] && echo 1 || echo 0)"
-            echo "FALHAS=$(cat $m/falhas 2>/dev/null || echo 0)"
-            echo "DISABLED=$( { [ -e $m/disable ] || [ -e $m/remove ]; } && echo 1 || echo 0)"
-            echo "UPTIME=$(cut -d. -f1 /proc/uptime)"
-            echo "KERNEL=$(cat $m/kernel.txt 2>/dev/null)"
-            echo "SYNC=$(cmp -s $m/curva.txt ${RootShell.shellQuote(curvaPath)} && echo 1 || echo 0)"
-            echo "LEGACY=$(grep -qi "Curva UV validada" $m/curva.txt 2>/dev/null && echo 1 || echo 0)"
-            echo "---LOG---"
-            tail -n 12 $m/aplicacao.log 2>/dev/null || true
-            """.trimIndent()
-        ).stdout
-        val head = out.substringBefore("---LOG---")
-        val log = out.substringAfter("---LOG---", "").trim()
-        val kv = head.lines().mapNotNull { ln ->
-            val eq = ln.indexOf('=')
-            if (eq > 0) ln.substring(0, eq) to ln.substring(eq + 1).trim() else null
-        }.toMap()
-        if (kv["EXISTS"] != "1") {
-            return KsuModuleStatus(installed = false, failures = 0, logTail = "")
-        }
-        val moduleKernel = kv["KERNEL"]?.ifBlank { null }
-        val failures = kv["FALHAS"]?.toIntOrNull() ?: 0
-        // falhas == 1 during the first ~10 min after boot means anti-bootloop is armed (normal).
-        // Past the window (boot_completed + 30 s + 600 s; 720 s with margin), next boot will skip UV.
-        val uptime = kv["UPTIME"]?.toLongOrNull() ?: Long.MAX_VALUE
-        return KsuModuleStatus(
-            installed = true,
-            failures = failures,
-            stabilizing = failures >= 1 && uptime <= 720,
-            bootBlocked = failures >= 1 && uptime > 720,
-            logTail = log,
-            enabled = kv["DISABLED"] != "1",
-            moduleKernel = moduleKernel,
-            kernelMatches = moduleKernel == null || moduleKernel == moduleEngine.currentKernelRelease(),
-            curvaInSync = kv["SYNC"] == "1",
-            legacyCurve = kv["LEGACY"] == "1"
-        )
-    }
+    private val ksuBoot by lazy { KsuBootRepository(shell, moduleEngine, dataDir, curvaPath) }
+
+    suspend fun getKsuStatus(): KsuModuleStatus = ksuBoot.getStatus()
 
     suspend fun installKsuModule(): CoreText {
         // Boot module only accepts a curve measured on this device (never a generic curve).
         val curvaRaw = shell.readFile(curvaPath) ?: coreError(CoreTextKey.REPO_CURVA_MISSING, NO_CURVE_MESSAGE)
         requireUsableCurva(curvaRaw, readLiveFvmap().points.filter { it.domain == "G3D" })
-        val koCurve = resolveModulePath("te_curve")
-        val koGuard = resolveModulePath("te_gguard")
-        val mod = HardwareSpec.KSU_MOD_DIR
-
-        val moduleProp = """
-            id=${HardwareSpec.KSU_MOD_ID}
-            name=ExyVolt GPU (Curva UV)
-            version=v${BuildConfig.VERSION_NAME}
-            versionCode=${BuildConfig.VERSION_CODE}
-            author=ExyVolt
-            description=Aplica curva UV sem perda + guarda te_gguard no boot (sem trava de uname -r).
-        """.trimIndent()
-
-        val serviceSh = """
-            #!/system/bin/sh
-            MODDIR=${'$'}{0%/*}; F=${'$'}MODDIR/falhas; LOG=${'$'}MODDIR/aplicacao.log
-            (
-              until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 5; done
-              sleep 30
-              K=$(cat ${'$'}MODDIR/kernel.txt 2>/dev/null)
-              if [ -n "${'$'}K" ] && [ "${'$'}K" != "$(uname -r)" ]; then
-                echo "$(date) pulado: kernel mudou (${'$'}K -> $(uname -r)); reinstale o modulo pelo ExyVolt" >> ${'$'}LOG; exit 0
-              fi
-              n=$(cat ${'$'}F 2>/dev/null || echo 0)
-              if [ -n "${'$'}n" ] && [ "${'$'}n" -ge 1 ] 2>/dev/null; then
-                echo "$(date) pulado: aplicacao anterior nao ficou 10 min estavel" >> ${'$'}LOG; exit 0
-              fi
-              echo 1 > ${'$'}F; sync
-              if D=${'$'}MODDIR sh ${'$'}MODDIR/curva_ligar.sh >> ${'$'}LOG 2>&1; then
-                echo "$(date) curva UV aplicada" >> ${'$'}LOG
-              else
-                echo "$(date) falha ao aplicar a curva (codigo ${'$'}?)" >> ${'$'}LOG
-              fi
-              sleep 600
-              echo 0 > ${'$'}F; sync
-              echo "$(date) estavel por 10 min" >> ${'$'}LOG
-            ) &
-        """.trimIndent()
-
-        val actionSh = """
-            #!/system/bin/sh
-            MODDIR=${'$'}{0%/*}
-            cat /sys/module/te_gguard/parameters/status 2>/dev/null || echo "te_gguard nao carregado"
-            head -n 1 /sys/module/te_curve/parameters/table 2>/dev/null || echo "te_curve nao carregado"
-            echo "falhas=$(cat ${'$'}MODDIR/falhas 2>/dev/null || echo 0)"
-        """.trimIndent()
-
-        val curvaLigarSh = BootScript.curvaLigar(mod, ChipProfiles.current)
-
-        fun safeCopy(src: String, dst: String): String {
-            val qs = RootShell.shellQuote(src)
-            val qd = RootShell.shellQuote(dst)
-            return "([ $qs = $qd ] || cp $qs $qd)"
-        }
-
-        val setup = shell.exec(
-            "mkdir -p $mod && " +
-                "${safeCopy(koCurve, "$mod/te_curve.ko")} && " +
-                "${safeCopy(koGuard, "$mod/te_gguard.ko")} && " +
-                safeCopy("$dataDir/curva.txt", "$mod/curva.txt")
-        )
-        coreRequire(
-            setup.isSuccess,
-            uiText = { CoreText.Res(CoreTextKey.REPO_KSU_COPY_FAILED, setup.stderrText) },
-            debugMessage = { "Falha ao copiar arquivos do módulo KSU: ${setup.stderr}" }
-        )
-
-        val files = listOf(
-            "module.prop" to moduleProp,
-            "service.sh" to serviceSh,
-            "action.sh" to actionSh,
-            "curva_ligar.sh" to curvaLigarSh,
-            // Kernel release for which `.ko` files were adapted: boot script skips insmod after OTA.
-            "kernel.txt" to moduleEngine.currentKernelRelease(),
-            "falhas" to "0"
-        )
-        for ((name, content) in files) {
-            val res = shell.writeFile("$mod/$name", content)
-            coreRequire(
-                res.isSuccess,
-                uiText = { CoreText.Res(CoreTextKey.REPO_KSU_WRITE_FAILED, name, res.stderrText) },
-                debugMessage = { "Falha ao gravar $name do módulo KSU: ${res.stderr}" }
-            )
-        }
-        shell.exec("chmod 755 $mod/*.sh")
-        return CoreText.Res(CoreTextKey.REPO_KSU_INSTALLED, mod)
+        return ksuBoot.install(resolveModulePath("te_curve"), resolveModulePath("te_gguard"))
     }
 
-    suspend fun resetKsuFailures(): CoreText {
-        val res = shell.writeFile("${HardwareSpec.KSU_MOD_DIR}/falhas", "0")
-        coreRequire(
-            res.isSuccess,
-            uiText = { CoreText.Res(CoreTextKey.REPO_KSU_FAILS_RESET_FAILED, res.stderrText) },
-            debugMessage = { "Falha ao zerar contador: ${res.stderr}" }
-        )
-        return CoreText.Res(CoreTextKey.REPO_KSU_FAILS_RESET)
-    }
+    suspend fun resetKsuFailures(): CoreText = ksuBoot.resetFailures()
 }
 
 /** Scripts for the KernelSU/Magisk boot module that applies the saved GPU curve at boot. */

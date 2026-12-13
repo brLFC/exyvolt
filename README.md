@@ -5,7 +5,7 @@ English | [Português (BR)](README.pt-BR.md)
 Voltage, frequency, governor, and power/thermal manager for rooted Samsung Exynos devices, built with Kotlin and Jetpack Compose.
 
 > [!NOTE]
-> **Beta status (`0.0.6-beta`)**: ExyVolt directly interacts with Exynos DVFS voltage tables (`fvmap`), thermal policies, and kernel modules. Review [SECURITY.md](SECURITY.md) before applying any voltage or thermal changes.
+> **Beta status (`0.0.7-beta`)**: ExyVolt directly interacts with Exynos DVFS voltage tables (`fvmap`), thermal policies, and kernel modules. Review [SECURITY.md](SECURITY.md) before applying any voltage or thermal changes.
 
 ## Supported Devices & SoCs
 
@@ -20,37 +20,40 @@ ExyVolt bundles GKI kernel modules scoped to specific Exynos SoCs and Android GK
 
 ## Features
 
-- **GPU Auto-Sweep & Undervolting**:
+- **Curves (GPU tests and manual adjustments)**:
   - Measures each GPU clock in 6.25 mV steps down to the CLDVFS throughput wall or first instability (`PointSweep` on Exynos 2600; interpolated `SegmentSweep` on Exynos 2400, 1580, and 1480), using a 100%-lane VALU/SFU/LDS compute kernel with per-sample 64-bit checksums, followed by full-framebuffer 3D render validation checked against a stock-voltage golden reference.
-  - Multi-layer precision guards verify per-clock active residency (`gpu_clock_stats` / `time_in_state`), TMU cooling and SIOP caps, live `fvmap` SRAM integrity, `te_gguard` triggers, read-only `gpu_info` hardware fault counters, incremental `dmesg` `sgpu` faults, and `GLES32.glGetGraphicsResetStatus()`.
+  - Multi-layer precision guards verify per-clock active residency (`gpu_clock_stats` / `time_in_state`), TMU cooling and SIOP caps, live `fvmap` SRAM integrity, `te_gguard` triggers, read-only `gpu_info` hardware fault counters, incremental `dmesg` `sgpu` faults, `GLES32.glGetGraphicsResetStatus()`, a dynamic per-chip GPU Vmin floor (`max(450 mV, bottomStockUv - 31.25 mV)`), and temporary userspace `/sys/kernel/gpu/gpu_max_clock` HyPer isolation (keeping kernel TMU, AFM, and PMIC `SMPL_WARN` fully active).
   - No hardcoded preset curves: every curve is measured on the target device and fingerprinted to its stock `fvmap` table.
   - `GuardTimeline` attributes delayed `sgpu` job-timeout hangs to the responsible step; `SweepCrash` detects reboots or process kills mid-sweep, collects reboot diagnostics (`reset_reason`, `boot_reset`, `last_kmsg`), and records per-clock caps for subsequent runs.
   - Every live voltage change requires **15-second confirmation** (auto-reverts on timeout) and automatically arms `te_gguard`, a kprobe guard that restores stock GPU voltages *before* `amdgpu_device_gpu_recover` executes.
+  - **Quick Phase 2 Re-Validation (~60 s)**: Re-verify a saved `curva.txt` through the full `Heavy3dBench` + `SweepGuards` 3D pipeline (with automatic +5 recovery bumps) without repeating Phase 1.
+  - **Profiles**. Profiles capture active voltage points for each CPU cluster and the GPU, known clock requests, supported CPU governors, the `sgpu` sub-governor and SIOP state per SoC. Confirm both curves within 15 seconds to apply the other settings. Legacy profiles preserve live CPU voltages. Save again to include them. Import, export and `curva.txt` remain GPU-only.
   - Optional KernelSU / Magisk boot module with **10-minute anti-bootloop protection** (a failed boot within the stabilization window blocks future boots until reset; manual CPU UV is never applied at boot).
-- **Silicon DNA**:
-  - Measures real-world power savings of the Sweep-measured curve at any user-selected undervolted GPU clock (including interpolated clocks on Exynos 2400/1580, or automatic proportional safe-band pick) using a tier-scaled pure-rasterization Deferred PBR + soft shadows + dynamic clustered lights + compute + bloom workload (`1440p`/48 lights on Xclipse 960/940; `1080p`/32 lights on Xclipse 540/530), 8 A-B-B-A interleaved blocks with transition-edge coulomb integration, symmetric external-burst rejection, per-segment CPU load tracking, between-block thermal recovery for top clocks, paired Stock-vs-UV GPU die temperature, a 95% Student-t confidence interval, and shareable `.png` card + per-block `.txt` log.
-  - Uses the MAX77775 fuel-gauge 32-bit coulomb counter (`QH:QL` registers) when available, falling back to sampled driver current (`s2mf301`), and shares a localized 1080×1350 PNG summary card directly via Android's Sharesheet.
-- **X-Ray (Power & Silicon Diagnostics)**:
-  - Real-time (~1 s) per-block power breakdown aligned to hardware-integrated battery energy (MAX77775 `QH:QL` coulomb counter on Exynos 2600/2400, trapezoidal window ADC on Exynos 1580/1480), scale-invariant continuous conservation-of-energy MAP attribution (`SocAttribution`) with live backlight-compensated session baseline, IFPO-compensated GPU utilization on Exynos 2400/1480, PMIC-efficiency-adjusted rail current, and optional mixed-ARM64 CPU cluster calibration against the battery.
+- **Silicon DNA & Multi-Clock Efficiency Map**:
+  - Measures real-world power savings of the Sweep-measured curve at any user-selected undervolted GPU clock (including interpolated clocks on Exynos 2400/1580, or automatic proportional safe-band pick) using a tier-scaled pure-rasterization Deferred PBR + soft shadows + dynamic clustered lights + compute + bloom workload (`1152p`/24 lights on Xclipse 960/940 tuned to 3DMark Wild Life Extreme's ~12–13 W envelope; `1080p`/20 lights on Xclipse 540/530), 8 A-B-B-A interleaved blocks with transition-edge coulomb integration, symmetric external-burst rejection, per-segment CPU load tracking, between-block thermal recovery (including an 88 °C software thermal guard), paired Stock-vs-UV GPU die temperature, a 95% Student-t confidence interval, and shareable `.png` card + per-block `.txt` log.
+  - **Efficiency Map**: Automatically measures up to 3 well-spaced clocks in **High → Mid → Low** order (testing the peak clock first while cold, with adaptive ≤52 °C cooldowns between clocks, 4 A-B-B-A blocks each) and shares a 1080×1350 bar-chart PNG card + combined `.txt` log.
+  - Uses the MAX77775 fuel-gauge 32-bit coulomb counter (`QH:QL` registers) when available, falling back to sampled driver current (`s2mf301`), and shares localized 1080×1350 PNG summary cards directly via Android's Sharesheet.
+- **Monitor (Power and Chip)**:
+  - Real-time (~1 s) per-block power estimates aligned to hardware-integrated battery energy (MAX77775 `QH:QL` coulomb counter on Exynos 2600/2400, trapezoidal window ADC on Exynos 1580/1480), scale-invariant continuous conservation-of-energy MAP attribution (`SocAttribution`) with live backlight-compensated session baseline, IFPO-compensated GPU utilization on Exynos 2400/1480, PMIC-efficiency-adjusted rail current, optional mixed-ARM64 CPU cluster calibration, and **live 60-second Power & Thermal Sparklines** with CSV export. The GPU estimate weights each frequency and squared voltage pair by its active duration. Individual blocks are modeled, with no direct per-block power measurement.
   - Live PMIC voltage rail inspection (`te_rail`) showing active voltage, bounds, cold compensation, and cross-domain minlocks.
   - Detailed battery telemetry and Samsung CISD lifetime health history.
-  - Instant **SIOP** toggle (`ssrm.disable`) with automatic SDHMS restart and pending-state verification (`SiopSync`), plus **Battery Bypass** (Slate Mode).
+  - **SIOP and charging**. The switch reads the Samsung service configuration. ExyVolt verifies the service directory and checks the saved setting after SDHMS restarts. An unreadable setting appears as unavailable. Battery Bypass (Slate Mode) has a separate switch.
   - Read-only **Silicon Quality** (`te_asv`): kernel ASV groups, OTP fuse decoding across Exynos 2600 (`asv_s5e9965`), Exynos 2400 (`asv_s5e9945`), Exynos 1580 (`asv_s5e8855`), and Exynos 1480 (`asv_s5e8845`), cross-checks against ECT (`G3_ASVG`, `V*`, `M*`) and boot OPP tables, and one-tap PNG summary card sharing.
-- **System (Clocks & Governors)**:
+- **Clocks and governors**:
   - Per-domain CPU and GPU min/max clock range sliders with per-boot user request persistence (`ClockRequests`) and thermal/system ceiling attribution.
   - CPU governor selector and `sgpu` sub-governor control (`conservative`, `interactive`, `profiler`, `static`), keeping the GPU safely inside `sgpu_governor` (generic devfreq governors trigger kernel panics on Samsung `sgpu`).
 - **Auto-Adapt & Support Log**:
   - Automatically patches bundled `.ko` files inside app storage (ELF64 `vermagic` and KMI symbol CRCs harvested from device vendor/system modules) and verifies load/unload with the running kernel before unlocking hardware controls.
   - Shares sanitized `.txt` logs directly via Android's Sharesheet across Support Log, Auto-Sweep, Interrupted Sweep reports, and Boot logs.
 - **Customizable Bilingual Dashboard**:
-  - Frosted-glass UI with reorderable cards, a live 8-bit MHz-vs-mV GPU voltage oscilloscope, and full **English** (default fallback) and **Brazilian Portuguese** UI localization following the Android system language.
+  - Edit Home to arrange the dashboard. Profiles shows the current CPU and GPU voltage modes and lets you apply saved settings from the list. Factory resets CPU and GPU voltages and clock limits together. The GPU switch on Home leaves CPU voltages alone. Use Curves for Auto-Sweep and manual tuning, Monitor for power and chip data, and Clocks to set limits and governors. The information buttons explain each section. Light and dark themes also apply to PNG reports. Available in English and Brazilian Portuguese.
 
 ## Kernel Modules & Source Transparency
 
 ExyVolt loads four small GPL-2.0 kernel modules (`te_asv`, `te_curve`, `te_gguard`, `te_rail`) tailored to each chip family:
 
-- **Exynos 2400 (`s5e9945`, `android14-6.1`)**, **Exynos 1580 (`s5e8855`, `android15-6.6`)**, and **Exynos 1480 (`s5e8845`, `android14-6.1`)**: Full C sources live in [`kmod/s5e9945/`](kmod/s5e9945/), [`kmod/s5e8855/`](kmod/s5e8855/), and [`kmod/s5e8845/`](kmod/s5e8845/), along with the out-of-tree build recipe ([`kmod/build.sh`](kmod/build.sh)) and KMI symbol extractor ([`kmod/kmi_symvers.sh`](kmod/kmi_symvers.sh)).
-- **Exynos 2600 (`s5e9965`, `android16-6.12`)**: Currently ships prebuilt `.ko` binaries in [`app/src/main/assets/modules/android16-6.12/`](app/src/main/assets/modules/android16-6.12/) only; source parity for `s5e9965` is tracked as future work.
+- **Exynos 2600 (`s5e9965`, `android16-6.12`)**, **Exynos 2400 (`s5e9945`, `android14-6.1`)**, **Exynos 1580 (`s5e8855`, `android15-6.6`)**, and **Exynos 1480 (`s5e8845`, `android14-6.1`)**: Full GPL-2.0 C sources live in [`kmod/s5e9965/`](kmod/s5e9965/), [`kmod/s5e9945/`](kmod/s5e9945/), [`kmod/s5e8855/`](kmod/s5e8855/), and [`kmod/s5e8845/`](kmod/s5e8845/), along with the out-of-tree build recipe ([`kmod/build.sh`](kmod/build.sh)) and KMI symbol extractor ([`kmod/kmi_symvers.sh`](kmod/kmi_symvers.sh)).
+- **Upcoming SoCs (`s5e9955` Exynos 2500 / `s5e9925` Exynos 2200)**: Safely recognized in read-only mode to guide one-tap Support Log exports without loading foreign kernel modules (see [`docs/porting-exynos.md`](docs/porting-exynos.md)).
 
 ## Requirements
 

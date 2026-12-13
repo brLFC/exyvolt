@@ -6,6 +6,43 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.0.7-beta] - 2026-12-09
+
+Live 60 s Power & Thermal Sparklines, Named Tuning Profiles & Curve Sharing, Quick Phase 2 Re-Validation, Silicon DNA Efficiency Map with safe HyPer clock isolation, dynamic per-chip GPU Vmin floor, Foreground Service / WakeLock hardening, Compose state slicing, `kmod/s5e9965/` full source parity, and GitHub Actions CI (`versionCode = 7`).
+
+### Added
+- **Live 60-Second Power & Thermal Sparklines (`PowerSparklineCard`, `PowerHistory`)**:
+  - Added a hardware-accelerated Compose `Canvas` rolling chart in **X-Ray › Energy** plotting Battery W, GPU W, CPU W, and GPU °C over the last 60 ticks (`1.0 s` cadence) with automatic gap resets across background pauses, avg/peak summaries, and one-tap CSV export.
+- **Named Tuning Profiles & `.txt` Curve Export/Import (`TuningProfile`, `TuningProfileStore`, `TuningProfilesCard`)**:
+  - Added SoC-scoped named tuning profiles in **Sweep › Advanced** capturing the saved GPU curve (`curva.txt`), live CPU/GPU clock caps, safe `sgpu` sub-governor, and SIOP state, with one-tap Factory Stock reset (without altering the user's SIOP toggle) and mandatory 15-second confirmation + `te_gguard` arming on every GPU voltage write.
+  - Added `.txt` GPU curve sharing via Android Sharesheet and SAF (`OpenDocument`) `.txt` curve import strictly validated against the live stock `fvmap` table and dynamic GPU safety floor.
+- **Quick Phase 2 Re-Validation (`AutoSweepEngine.runFullAutoSweep(phase2Only = true)`)**:
+  - Added a **Re-validate (~60s)** action on **Sweep › Auto** that re-verifies an already saved `curva.txt` using the full `Heavy3dBench` + `SweepGuards` Phase 2 pipeline (up to +5 recovery bumps) without re-running the 5–10 minute Phase 1 sweep.
+- **Silicon DNA Multi-Clock Efficiency Map (`SiliconDnaEngine.runEfficiencyMap`, `DnaMath.pickEfficiencyMapClocks`)**:
+  - Added an **Efficiency Map** action in **Silicon DNA** that sweeps up to 3 well-spaced clocks in descending **High → Mid → Low** order (running the top clock first while cold, with adaptive ≤52 °C thermal cooldowns between clocks and an 88 °C between-block software thermal guard), displaying per-clock mW savings, voltage drops, wattage, and paired GPU ΔT, and sharing a 1080×1350 bar-chart PNG card + combined `.txt` log.
+- **Safe Userspace GPU Clock Isolation (`KernelRepository.isolateGpuMaxClockForTest`)**:
+  - Temporarily uncovers and write-locks `/sys/kernel/gpu/gpu_max_clock` (`0444`) during Auto-Sweep, Silicon DNA, and Efficiency Map runs to block userspace HyPer/SDHMS caps (`exynos_ski_gpu_max_qos`) while keeping 100% of kernel hardware protections active (`exynos_tmu_gpu_max_qos`, `exynos_afm_gpu_max_qos`, and `sec_pm_smpl_warn`), always restoring permissions in `finally` and on startup crash recovery.
+- **Dynamic Per-Chip GPU Vmin Floor (`HardwareSpec.gpuFloorUv`)**:
+  - Derives the GPU undervolt floor dynamically from each chip's stock `fvmap` (`max(450 mV, bottomStockUv - 31.25 mV)`), preserving 450 mV on low-Vmin Exynos 2600 chips while protecting higher-Vmin chips like Exynos 1480 (`500 mV` floor on `531.25 mV` stock Vmin) and Exynos 1580 (`493.75 mV`) against SRAM/APM brownout lockups (`APM_CPU1_WDTRESET`).
+- **Background Execution Hardening (`ExyVoltTaskService`)**:
+  - Added `FOREGROUND_SERVICE_TYPE_SPECIAL_USE` foreground task service with live progress notification, Stop action, and a bounded `PARTIAL_WAKE_LOCK` alongside `KEEP_SCREEN_ON` (extended to cover Efficiency Map and 15 s confirmation dialogs) to prevent One UI Freezer stalls during long sweeps, calibrations, or Silicon DNA runs.
+- **Exynos 2500 (`s5e9955`) & Exynos 2200 (`s5e9925`) Safe Recognition & Porting Scaffolding**:
+  - Added read-only `ChipProfiles.UPCOMING` detection welcoming Exynos 2500 (Xclipse 950) and Exynos 2200 (Xclipse 920) by exact name/KMI while keeping hardware writes locked, added `/sys/class/backlight/*` to `SupportLog`, and documented porting checklists in `docs/porting-exynos.md`.
+- **Full `kmod/s5e9965/` Source Parity & GitHub Actions CI**:
+  - Added GPL-2.0 kernel module sources for Exynos 2600 (`kmod/s5e9965/{Kbuild,te_asv.c,te_curve.c,te_gguard.c,te_rail.c}`) matching the bundled `android16-6.12` binaries.
+  - Added `.github/workflows/ci.yml` running `:app:assembleRelease`, `:app:testReleaseUnitTest`, and `scripts/check.sh` on every push and pull request.
+
+### Changed & Optimized
+- **3DMark-Envelope `Heavy3dBench` Calibration**:
+  - Tuned `Heavy3dTier.FLAGSHIP` to `2048×1152` + 24 dynamic lights (`1152p`, matching 3DMark Wild Life Extreme's ~12–13 W sustained power envelope on Xclipse 960/940 without FurMark-class brownout current spikes) and `Heavy3dTier.MIDRANGE` to `1920×1080` + 20 dynamic lights, preserving full 5-pass Deferred PBR + PCF5×5 + Compute + Bloom + 100%-pixel FNV-1a verification.
+- **UI & SIOP Polish**:
+  - Fixed bright inset surfaces in Sparklines, Efficiency Map, and Tuning Profiles, resolved text overlap in the Silicon DNA clock picker header, replaced `NaN`/`-0 ± 0 mW` placeholders on inconclusive Efficiency Map points with localized status tags, added SELinux `chcon` context normalization when writing `ssrm.disable`, and stopped Factory Stock reset from re-enabling SIOP behind the user's back.
+- **Compose State Slicing & Repository Modularization**:
+  - Isolated live 1.0 s power telemetry and rolling history into a dedicated `KernelViewModel.livePower: StateFlow<LivePowerState>` collected directly by `PowerBlocksCard` and `PowerSparklineCard`, eliminating unnecessary 1 Hz recompositions across unrelated tabs.
+  - Extracted KernelSU boot module lifecycle management from `KernelRepository` into `KsuBootRepository`.
+- **Shell Fork & `dmesg` Pipeline Elimination (`KernelRepository`)**:
+  - Replaced remaining `$(cat ...)` subshell forks with pure shell `read -r` builtins and replaced full-buffer `dmesg | wc -l` + `sed` pipelines with bounded `dmesg | tail -n 320` + `/proc/modules` checks.
+
 ## [0.0.6-beta] - 2026-12-09
 
 Unified native file sharing, Silicon DNA heavy 3D / clock-picker & multi-SoC parity, and rebuilt Per-Block Power release (`versionCode = 6`).

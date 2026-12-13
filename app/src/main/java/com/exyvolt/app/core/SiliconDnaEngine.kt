@@ -3,10 +3,8 @@ package com.exyvolt.app.core
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.compose.runtime.Immutable
 import com.exyvolt.app.BuildConfig
@@ -73,6 +71,24 @@ data class SiliconDnaReport(
 }
 
 @Immutable
+data class EfficiencyMapReport(
+    val points: List<SiliconDnaReport>,
+    val analysisLog: String = ""
+)
+
+@Immutable
+data class EfficiencyMapState(
+    val running: Boolean = false,
+    val phase: String = "",
+    val progress: Float = 0f,
+    val currentMhz: Int = 0,
+    val completed: Int = 0,
+    val total: Int = 0,
+    val report: EfficiencyMapReport? = null,
+    val phaseUi: CoreText = CoreText.Raw(phase)
+)
+
+@Immutable
 data class SiliconDnaState(
     val running: Boolean = false,
     val phase: String = "",
@@ -133,8 +149,10 @@ class SiliconDnaEngine(
 
     suspend fun run(
         requestedKhz: Int? = null,
+        blocksOverride: Int = BLOCKS,
         onState: (SiliconDnaState) -> Unit
     ): SiliconDnaReport = withContext(Dispatchers.IO) {
+        val blockCount = blocksOverride.coerceIn(DnaMath.MIN_BLOCKS, BLOCKS)
         fun progress(phase: String, p: Float, phaseUi: CoreText = CoreText.Raw(phase), partial: DnaMath.Stats? = null) = onState(
             SiliconDnaState(
                 running = true,
@@ -183,8 +201,13 @@ class SiliconDnaEngine(
         logLines += "clock=${lockKhz / 1000}MHz via=${viaKhz / 1000}MHz mode=${if (requestedKhz == null) "auto" else "manual"}${if (lockOpt.index < 0) " (interpolated)" else ""}"
         logLines += "fvmap_mv=${fmt2(factoryMv)} -> ${fmt2(uvMv)} (delta=${fmt2(uvMv - factoryMv)}mV, steps=${lockOpt.dropSteps})"
         logLines += "workload=${heavyBench.config.workloadTag} (pure raster)"
-        logLines += "protocol=${BLOCKS}x_ABBA warmup=${WARMUP_US / 1_000_000L}s settle=${SETTLE_MS}ms seg=${segUs / 1_000_000L}s burst_guard=${(DnaMath.MAX_PAIR_ASYMMETRY_PCT * 100).toInt()}%"
+        logLines += "protocol=${blockCount}x_ABBA warmup=${WARMUP_US / 1_000_000L}s settle=${SETTLE_MS}ms seg=${segUs / 1_000_000L}s burst_guard=${(DnaMath.MAX_PAIR_ASYMMETRY_PCT * 100).toInt()}%"
         logLines += "fg=${fg?.path ?: "none"} fg_resistor=${fg?.fgResistor ?: "?"}"
+        val batPct = readBatteryPct()
+        if (batPct != null) {
+            logLines += "bat_pct=$batPct%" +
+                if (batPct < LOW_BATTERY_WARN_PCT) " (advisory: <$LOW_BATTERY_WARN_PCT% may trip hardware SMPL_WARN brownout dips at peak clocks)" else ""
+        }
 
         try {
             coroutineScope {
@@ -195,7 +218,8 @@ class SiliconDnaEngine(
                         0.03f,
                         CoreText.Res(CoreTextKey.DNA_PHASE_PREPARING, lockKhz / 1000)
                     )
-                    repo.prepareGpuForTest()
+                    val isolated = repo.prepareGpuForTest()
+                    if (isolated) logLines += "clock_lock=isolated(/sys/kernel/gpu/gpu_max_clock 0444 @ ${profile.gpuMaxKhz / 1000}MHz)"
                     repo.lockGpuForTest(lockKhz, viaKhz)
 
                     // Seed kernel GPU fault baseline (te_gguard + gpu_info + dmesg) so a guard trigger
@@ -235,7 +259,7 @@ class SiliconDnaEngine(
                     seenDmesg.addAll(faultSnap.dmesgFaults)
 
                     // A-B-B-A blocks.
-                    val order = DnaMath.abbaOrder(BLOCKS)
+                    val order = DnaMath.abbaOrder(blockCount)
                     val segments = mutableListOf<Segment>()
                     var uvChecked = 0L
                     var uvErrors = 0L
@@ -246,9 +270,9 @@ class SiliconDnaEngine(
                         val p = 0.18f + 0.80f * i / order.size
                         val partial = partialStats(segments)
                         progress(
-                            "Bloco $block/$BLOCKS · ${if (uv) "curva UV" else "fábrica"}",
+                            "Bloco $block/$blockCount · ${if (uv) "curva UV" else "fábrica"}",
                             p,
-                            CoreText.Res(if (uv) CoreTextKey.DNA_PHASE_BLOCK_UV else CoreTextKey.DNA_PHASE_BLOCK_STOCK, block, BLOCKS),
+                            CoreText.Res(if (uv) CoreTextKey.DNA_PHASE_BLOCK_UV else CoreTextKey.DNA_PHASE_BLOCK_STOCK, block, blockCount),
                             partial
                         )
                         // Pause in-flight heavy 3D frames across the te_curve + DVFS transition so
@@ -314,12 +338,15 @@ class SiliconDnaEngine(
                                 coreError(ui, "Battery check failed during Silicon DNA.")
                             }
                             // Strictly BETWEEN A-B-B-A blocks (never inside a block), check whether a
-                            // heavy high-clock run brushed TMU/SIOP caps and pause to recover headroom.
-                            if (block < BLOCKS) {
+                            // heavy high-clock run brushed TMU/SIOP caps or our 88 °C software thermal
+                            // ceiling and pause to recover headroom.
+                            if (block < blockCount) {
                                 val blockHadDrift = segments.takeLast(4).any { !it.clockOk }
                                 val clkSnap = SweepGuards.parseClockSnapshot(shell.exec(clockSnapScript).stdout)
-                                if (blockHadDrift || clkSnap.isThermallyThrottled() || clkSnap.isMaxCapped(lockKhz)) {
-                                    logLines += "  -> cooldown before B${block + 1} (drift=$blockHadDrift cool=${clkSnap.thermalCoolingState} max=${clkSnap.maxKhz})"
+                                val g3dTemp = clkSnap.tempC ?: segments.lastOrNull()?.tempEndC
+                                val overTemp = g3dTemp != null && g3dTemp >= THERMAL_GUARD_PAUSE_C
+                                if (blockHadDrift || clkSnap.isThermallyThrottled() || clkSnap.isMaxCapped(lockKhz) || overTemp) {
+                                    logLines += "  -> cooldown before B${block + 1} (drift=$blockHadDrift cool=${clkSnap.thermalCoolingState} max=${clkSnap.maxKhz} T=${g3dTemp?.let { fmt1(it) } ?: "?"}C)"
                                     coolDownBetweenBlocks(
                                         counters = counters,
                                         lockKhz = lockKhz,
@@ -327,9 +354,9 @@ class SiliconDnaEngine(
                                         clockSnapScript = clockSnapScript,
                                         onCooling = {
                                             progress(
-                                                "Resfriando GPU antes do bloco ${block + 1}/$BLOCKS...",
+                                                "Resfriando GPU antes do bloco ${block + 1}/$blockCount...",
                                                 0.18f + 0.80f * (i + 1) / order.size,
-                                                CoreText.Res(CoreTextKey.DNA_PHASE_COOLING, block + 1, BLOCKS),
+                                                CoreText.Res(CoreTextKey.DNA_PHASE_COOLING, block + 1, blockCount),
                                                 partialStats(segments)
                                             )
                                         }
@@ -388,7 +415,7 @@ class SiliconDnaEngine(
                     val verdict = DnaMath.verdict(stats, uvErrors + uvGuardFaults)
 
                     logLines += "--- SUMMARY ---"
-                    logLines += "verdict=$verdict blocks=${stats.n}/$BLOCKS"
+                    logLines += "verdict=$verdict blocks=${stats.n}/$blockCount"
                     logLines += "saving=${if (stats.mean.isFinite()) "%+.1f".format(stats.mean) else "?"} +/- ${if (stats.ci95.isFinite()) "%.1f".format(stats.ci95) else "?"} mW (sd=${if (stats.sd.isFinite()) "%.1f".format(stats.sd) else "?"}mW)"
                     logLines += "device_w=${fmtW(factorySegs.mapNotNull { it.powerMw }.averageOrNaN())} -> ${fmtW(uvSegs.mapNotNull { it.powerMw }.averageOrNaN())} W"
                     logLines += "fps=${fmt1(factorySegs.map { it.fps }.averageOrNaN())} -> ${fmt1(uvSegs.map { it.fps }.averageOrNaN())}"
@@ -410,7 +437,7 @@ class SiliconDnaEngine(
                         factoryFps = factorySegs.map { it.fps }.averageOrNaN(),
                         uvFps = uvSegs.map { it.fps }.averageOrNaN(),
                         blocksUsed = stats.n,
-                        blocksTotal = BLOCKS,
+                        blocksTotal = blockCount,
                         uvCheckedFrames = uvChecked,
                         uvRenderErrors = uvErrors,
                         uvGuardFaults = uvGuardFaults,
@@ -537,7 +564,8 @@ class SiliconDnaEngine(
                 delay(1_000L)
                 elapsedMs += 1_000L
                 val snap = SweepGuards.parseClockSnapshot(shell.exec(clockSnapScript).stdout)
-                if (elapsedMs >= MIN_COOLDOWN_MS && !snap.isThermallyThrottled() && !snap.isMaxCapped(lockKhz)) {
+                val tempOk = snap.tempC == null || snap.tempC <= THERMAL_GUARD_RESUME_C
+                if (elapsedMs >= MIN_COOLDOWN_MS && tempOk && !snap.isThermallyThrottled() && !snap.isMaxCapped(lockKhz)) {
                     break
                 }
             }
@@ -569,6 +597,38 @@ class SiliconDnaEngine(
     private suspend fun readVoltageNowV(): Double? =
         shell.readFile("${HardwareSpec.BAT_DIR}/voltage_now")?.trim()?.toLongOrNull()?.div(1_000_000.0)
 
+    private suspend fun readBatteryPct(): Int? =
+        shell.readFile("${HardwareSpec.BAT_DIR}/capacity")?.trim()?.toIntOrNull()
+
+    /** Adaptive thermal recovery between Efficiency Map clocks (GPU is already idle & unlocked). */
+    private suspend fun coolDownBetweenMapClocks(
+        nextMhz: Int,
+        completed: Int,
+        total: Int,
+        onState: (EfficiencyMapState) -> Unit
+    ) {
+        val deadline = System.nanoTime() + MAP_COOLDOWN_MAX_MS * 1_000_000L
+        var elapsedMs = 0L
+        while (System.nanoTime() < deadline) {
+            val tC = repo.readG3dTempC()
+            val tStr = tC?.let { "%.1f".format(it) } ?: "—"
+            onState(
+                EfficiencyMapState(
+                    running = true,
+                    phase = "Resfriando GPU antes de $nextMhz MHz ($tStr °C)...",
+                    progress = completed.toFloat() / total,
+                    currentMhz = nextMhz,
+                    completed = completed,
+                    total = total,
+                    phaseUi = CoreText.Res(CoreTextKey.DNA_PHASE_COOLING_CLOCK, nextMhz, tStr)
+                )
+            )
+            if (elapsedMs >= MAP_COOLDOWN_MIN_MS && (tC == null || tC <= MAP_COOLDOWN_TARGET_C)) break
+            delay(1_000L)
+            elapsedMs += 1_000L
+        }
+    }
+
     /** Localized labels rendered onto the exported 1080x1350 Silicon DNA PNG card. */
     data class CardLabels(
         val headline: String,
@@ -587,7 +647,7 @@ class SiliconDnaEngine(
      * Renders the 1080x1350 Silicon DNA PNG card into [outFile] (ready for FileProvider sharing).
      * Text sizes shrink automatically if a localized line exceeds the card's inner width.
      */
-    suspend fun renderCardPng(report: SiliconDnaReport, outFile: File, labels: CardLabels? = null): File = withContext(Dispatchers.IO) {
+    suspend fun renderCardPng(report: SiliconDnaReport, outFile: File, labels: CardLabels? = null, finish: InstrumentFinish = InstrumentFinish.LIGHT): File = withContext(Dispatchers.IO) {
         val w = 1080
         val h = 1350
         outFile.parentFile?.mkdirs()
@@ -595,42 +655,27 @@ class SiliconDnaEngine(
         try {
             val c = Canvas(bmp)
 
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(0f, 0f, 0f, h.toFloat(), 0xFF101520.toInt(), 0xFF070A10.toInt(), Shader.TileMode.CLAMP)
-            }
-            c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
-
-            val cardRect = RectF(64f, 64f, w - 64f, h - 64f)
-            val cardFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(64f, 64f, 64f, h - 64f, 0x262196F3, 0xCC0D1018.toInt(), Shader.TileMode.CLAMP)
-            }
-            c.drawRoundRect(cardRect, 48f, 48f, cardFill)
-            val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 3f
-                color = 0xAA7DD3FC.toInt()
-            }
-            c.drawRoundRect(cardRect, 48f, 48f, rimPaint)
+            c.instrumentSheet(finish, "01")
 
             val mono = Typeface.MONOSPACE
             val titleP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF7DD3FC.toInt()
+                color = finish.red
                 typeface = Typeface.create(mono, Typeface.BOLD)
                 textSize = 32f
                 letterSpacing = 0.18f
             }
             val bigP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFF5F9FF.toInt()
+                color = finish.ink
                 typeface = Typeface.create(mono, Typeface.BOLD)
                 textSize = 92f
             }
             val labelP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF9AA8BC.toInt()
+                color = finish.muted
                 typeface = mono
                 textSize = 30f
             }
             val valP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFF5F9FF.toInt()
+                color = finish.ink
                 typeface = Typeface.create(mono, Typeface.BOLD)
                 textSize = 40f
             }
@@ -661,6 +706,7 @@ class SiliconDnaEngine(
 
             var y = 492f
             fun drawMetric(textLabel: String, v: String) {
+                c.reportRule(finish, y - 36f)
                 drawFitted(textLabel, y, labelP, 18f)
                 drawFitted(v, y + 48f, valP, 24f)
                 y += 120f
@@ -675,12 +721,12 @@ class SiliconDnaEngine(
             if (lbl.footerLeft.isNotBlank()) {
                 val footerY = h - 64f - 44f
                 val sepP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0x16FFFFFF
+                    color = finish.rule
                     strokeWidth = 1.5f
                 }
                 c.drawLine(120f, footerY - 36f, 960f, footerY - 36f, sepP)
                 val footerP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0xFF7E8FA6.toInt()
+                    color = finish.muted
                     typeface = mono
                     textSize = 22f
                 }
@@ -694,15 +740,203 @@ class SiliconDnaEngine(
         outFile
     }
 
+    /**
+     * Multi-clock Efficiency Map: measures up to 3 representative lowered GPU clocks (Low / Mid /
+     * High) sequentially using 4x A-B-B-A blocks each, yielding a curve-wide mW-saved & ΔT profile.
+     */
+    suspend fun runEfficiencyMap(
+        onState: (EfficiencyMapState) -> Unit
+    ): EfficiencyMapReport = withContext(Dispatchers.IO) {
+        FuelGaugeProbe.batteryProblemUi(shell, forDna = true)?.let { ui ->
+            coreError(ui, "Battery check failed for Efficiency Map.")
+        }
+        val curve = repo.loadUsableCurve()
+        val snap = repo.snapshotGpuForTest()
+        val allOpts = DnaMath.clockOptions(curve.g3d, curve.steps, snap.availableKhz.toSet())
+        val targets = DnaMath.pickEfficiencyMapClocks(allOpts)
+        coreRequire(
+            targets.isNotEmpty(),
+            uiText = { CoreText.Res(CoreTextKey.DNA_ERR_NO_DROP) },
+            debugMessage = { "A curva não rebaixa nenhum nível de clock da GPU." }
+        )
+
+        val reports = mutableListOf<SiliconDnaReport>()
+        val combinedLog = StringBuilder().apply {
+            appendLine("=== ExyVolt Silicon DNA Efficiency Map v${BuildConfig.VERSION_NAME} ===")
+            appendLine("chip=${ChipProfiles.current.label} gpu=${ChipProfiles.current.gpuName}")
+            appendLine("clocks=${targets.joinToString(", ") { "${it.mhz}MHz" }} blocks_each=$EFF_MAP_BLOCKS")
+        }
+
+        targets.forEachIndexed { idx, opt ->
+            if (idx > 0) {
+                coolDownBetweenMapClocks(
+                    nextMhz = opt.mhz,
+                    completed = idx,
+                    total = targets.size,
+                    onState = onState
+                )
+            }
+            val rep = run(requestedKhz = opt.khz, blocksOverride = EFF_MAP_BLOCKS) { st ->
+                val overall = (idx + st.progress.coerceIn(0f, 1f)) / targets.size
+                onState(
+                    EfficiencyMapState(
+                        running = true,
+                        phase = "${opt.mhz} MHz (${idx + 1}/${targets.size}) · ${st.phase}",
+                        progress = overall,
+                        currentMhz = opt.mhz,
+                        completed = idx,
+                        total = targets.size,
+                        phaseUi = CoreText.Joined(
+                            listOf(CoreText.Raw("${opt.mhz} MHz (${idx + 1}/${targets.size})"), st.phaseUi),
+                            " · "
+                        )
+                    )
+                )
+            }
+            reports += rep
+            combinedLog.appendLine()
+            combinedLog.appendLine(rep.analysisLog)
+        }
+
+        val mapReport = EfficiencyMapReport(points = reports.toList(), analysisLog = combinedLog.toString().trim())
+        onState(
+            EfficiencyMapState(
+                running = false,
+                phase = "Concluído",
+                progress = 1f,
+                completed = targets.size,
+                total = targets.size,
+                report = mapReport,
+                phaseUi = CoreText.Res(CoreTextKey.DNA_PHASE_DONE)
+            )
+        )
+        mapReport
+    }
+
+    /** Renders a 1080x1350 PNG report comparing mW saved and ΔT across all tested clocks. */
+    suspend fun renderEfficiencyMapPng(
+        report: EfficiencyMapReport,
+        outFile: File,
+        titleText: String,
+        subtitleText: String,
+        footerLeft: String,
+        inconclusiveText: String = "Inconclusive",
+        unstableText: String = "Unstable", finish: InstrumentFinish = InstrumentFinish.LIGHT
+    ): File = withContext(Dispatchers.IO) {
+        val w = 1080
+        val h = 1350
+        outFile.parentFile?.mkdirs()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            val c = Canvas(bmp)
+            c.instrumentSheet(finish, "02")
+
+            val mono = Typeface.MONOSPACE
+            val titleP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = finish.red
+                typeface = Typeface.create(mono, Typeface.BOLD)
+                textSize = 32f
+                letterSpacing = 0.16f
+            }
+            val subP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = finish.muted
+                typeface = mono
+                textSize = 26f
+            }
+            val rowTitleP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = finish.ink
+                typeface = Typeface.create(mono, Typeface.BOLD)
+                textSize = 42f
+            }
+            val rowDetailP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = finish.ink
+                typeface = mono
+                textSize = 28f
+            }
+            val barTrackP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = finish.rule }
+            val barFillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = finish.red }
+            val barWarnP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = finish.amber }
+
+            fun drawFitted(text: String, y: Float, base: Paint, minSize: Float = 16f) {
+                val p = Paint(base)
+                val maxW = 840f
+                val m = p.measureText(text)
+                if (m > maxW && m > 0f) p.textSize = (base.textSize * (maxW / m)).coerceAtLeast(minSize)
+                c.drawText(text, 120f, y, p)
+            }
+
+            drawFitted(titleText, 165f, titleP, 20f)
+            drawFitted(subtitleText, 220f, subP, 18f)
+
+            val maxAbsMw = report.points.filter { it.blocksUsed > 0 && it.savingMw.isFinite() }
+                .maxOfOrNull { abs(it.savingMw) }?.coerceAtLeast(200.0) ?: 500.0
+            var y = 320f
+            report.points.forEach { pt ->
+                val hasData = pt.blocksUsed > 0 && pt.savingMw.isFinite() && pt.factoryPowerMw.isFinite()
+                val headRight = when {
+                    pt.verdict == DnaMath.Verdict.UNSTABLE -> unstableText
+                    !hasData -> "$inconclusiveText (${pt.blocksUsed}/${pt.blocksTotal})"
+                    else -> {
+                        val delta = if (abs(pt.savingMw) < 0.5) 0.0 else -pt.savingMw
+                        val ci = if (pt.savingCiMw.isFinite()) pt.savingCiMw else 0.0
+                        "${"%+.0f".format(delta)} ± ${"%.0f".format(ci)} mW"
+                    }
+                }
+                val head = "${pt.lockMhz} MHz   $headRight"
+                c.reportRule(finish, y - 56f)
+                drawFitted(head, y, rowTitleP, 24f)
+
+                val barTop = y + 26f
+                val barRect = RectF(120f, barTop, 960f, barTop + 26f)
+                c.drawRect(barRect, barTrackP)
+                val frac = if (hasData) (pt.savingMw.coerceAtLeast(0.0) / maxAbsMw).toFloat().coerceIn(0f, 1f) else 0f
+                val fillRect = RectF(120f, barTop, 120f + 840f * frac, barTop + 26f)
+                c.drawRect(fillRect, if (hasData && pt.verdict == DnaMath.Verdict.SAVES) barFillP else barWarnP)
+
+                val detail1 = "${fmt1(pt.factoryMv)}→${fmt1(pt.uvMv)} mV · ${fmtW(pt.factoryPowerMw)}→${fmtW(pt.uvPowerMw)} W"
+                val detail2 = "GPU ${formatPairedTemp(pt)} · ${pt.blocksUsed}/${pt.blocksTotal} A-B-B-A"
+                drawFitted(detail1, barTop + 72f, rowDetailP, 18f)
+                drawFitted(detail2, barTop + 114f, subP, 18f)
+                y += 280f
+            }
+
+            if (footerLeft.isNotBlank()) {
+                val footerY = h - 64f - 44f
+                val sepP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = finish.rule
+                    strokeWidth = 1.5f
+                }
+                c.drawLine(120f, footerY - 36f, 960f, footerY - 36f, sepP)
+                val footerP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = finish.muted
+                    typeface = mono
+                    textSize = 22f
+                }
+                drawFitted(footerLeft, footerY, footerP, 16f)
+            }
+            FileOutputStream(outFile).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
+        } finally {
+            bmp.recycle()
+        }
+        outFile
+    }
+
     companion object {
         const val BLOCKS = 8
+        const val EFF_MAP_BLOCKS = 4
         const val SETTLE_MS = 1_800L
         const val SEGMENT_US = 5_000_000L
         const val SEGMENT_US_SAMPLED = 6_000_000L
         const val IDLE_US = 5_000_000L
         const val WARMUP_US = 12_000_000L
         const val MIN_COOLDOWN_MS = 3_000L
-        const val MAX_COOLDOWN_MS = 25_000L
+        const val MAX_COOLDOWN_MS = 30_000L
+        const val THERMAL_GUARD_PAUSE_C = 88.0
+        const val THERMAL_GUARD_RESUME_C = 68.0
+        const val MAP_COOLDOWN_MIN_MS = 5_000L
+        const val MAP_COOLDOWN_MAX_MS = 45_000L
+        const val MAP_COOLDOWN_TARGET_C = 52.0
+        const val LOW_BATTERY_WARN_PCT = 30
 
         private fun fmt1(v: Double) = if (v.isFinite()) "%.1f".format(v) else "—"
         private fun fmt2(v: Double) = if (v.isFinite()) "%.2f".format(v) else "—"

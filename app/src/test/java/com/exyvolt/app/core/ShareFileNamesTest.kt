@@ -38,5 +38,7 @@ class ShareFileNamesTest {
         assertEquals("exyvolt-boot-exynos-20261209-0615.txt", ShareFileNames.logFileName("boot", null, "20261209-0615"))
         assertEquals("ExyVolt_SiliconDNA_s5e9965_20261209-0615.png", ShareFileNames.pngFileName("SiliconDNA", "s5e9965", "20261209-0615"))
         assertEquals("ExyVolt_SiliconQuality_s5e9945_20261209-0615.png", ShareFileNames.pngFileName("SiliconQuality", "s5e9945", "20261209-0615"))
+        assertEquals("exyvolt-hud-s5e9965-20261209-0615.csv", ShareFileNames.csvFileName("hud", "s5e9965", "20261209-0615"))
+        assertEquals("exyvolt-curva-s5e8845-20261209-0615.txt", ShareFileNames.curveFileName("s5e8845", "20261209-0615"))
     }
 }

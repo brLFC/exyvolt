@@ -9,15 +9,15 @@ import org.junit.Test
 class Heavy3dBenchTest {
 
     @Test
-    fun tileGridCoversFull1440pAndMidrange1080pTiers() {
+    fun tileGridCoversCalibratedFlagshipAndMidrangeTiers() {
         val flagship = Heavy3dBench.Config.forTier(Heavy3dTier.FLAGSHIP)
-        assertEquals(2560, flagship.width)
-        assertEquals(1440, flagship.height)
-        assertEquals(160, flagship.hashGroupsX)
-        assertEquals(90, flagship.hashGroupsY)
-        assertEquals(14_400, flagship.hashTileCount)
-        assertEquals(48, flagship.lightCount)
-        assertEquals("1440p", flagship.label)
+        assertEquals(2048, flagship.width)
+        assertEquals(1152, flagship.height)
+        assertEquals(128, flagship.hashGroupsX)
+        assertEquals(72, flagship.hashGroupsY)
+        assertEquals(9_216, flagship.hashTileCount)
+        assertEquals(24, flagship.lightCount)
+        assertEquals("1152p", flagship.label)
 
         val mid = Heavy3dBench.Config.forTier(Heavy3dTier.MIDRANGE)
         assertEquals(1920, mid.width)
@@ -25,7 +25,7 @@ class Heavy3dBenchTest {
         assertEquals(120, mid.hashGroupsX)
         assertEquals(68, mid.hashGroupsY)
         assertEquals(8_160, mid.hashTileCount)
-        assertEquals(32, mid.lightCount)
+        assertEquals(20, mid.lightCount)
         assertEquals("1080p", mid.label)
 
         assertEquals(65_536, Heavy3dBench.TOTAL_TRIS)

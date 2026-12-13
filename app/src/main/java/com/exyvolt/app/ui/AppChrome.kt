@@ -1,9 +1,7 @@
 package com.exyvolt.app.ui
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -17,15 +15,23 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -35,24 +41,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoGraph
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -65,23 +61,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -92,81 +79,19 @@ import com.exyvolt.app.core.ChipProfiles
 import com.exyvolt.app.ui.theme.LocalExyPalette
 import kotlinx.coroutines.delay
 
-@Composable
-internal fun FrozenPixelBackdrop(
-    gpuTempC: Double? = null,
-    gpuCurKhz: Int = 0
-) {
-    val pal = LocalExyPalette.current
-    val temp = (gpuTempC ?: 34.0).toFloat()
-    val heatFrac = ((temp - 40f) / 38f).coerceIn(0f, 1f)
-    val loadFrac = (gpuCurKhz.toFloat() / ChipProfiles.current.gpuMaxKhz).coerceIn(0f, 1f)
-    val animHeat by animateFloatAsState(heatFrac, ExpressiveSpring, label = "hudHeat")
-    val animLoad by animateFloatAsState(loadFrac, ExpressiveSpring, label = "hudLoad")
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 
-    // Top glow warms up with GPU temperature: blue -> amber -> pink.
-    val liveAura1 = if (animHeat < 0.55f) {
-        lerp(pal.aura1, Color(0x3CF59E0B), animHeat / 0.55f)
-    } else {
-        lerp(Color(0x3CF59E0B), Color(0x42FB7185), (animHeat - 0.55f) / 0.45f)
-    }
-
-    // No continuous animation: the backdrop only updates with telemetry (the app measures power, so avoid wasting it).
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        if (w <= 0f || h <= 0f) return@Canvas
-        fun aura(color: Color, center: Offset, radius: Float) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(color, color.copy(alpha = color.alpha * 0.25f), Color.Transparent),
-                    center = center,
-                    radius = radius
-                ),
-                radius = radius,
-                center = center
-            )
-        }
-
-        drawRect(brush = Brush.verticalGradient(listOf(pal.bgTop, pal.bgMid, pal.bgBot)))
-        // Ambient light spots behind the glass: translucent cards pick up their tint from these.
-        aura(liveAura1, Offset(w * 0.16f, h * 0.08f), w * (0.90f + 0.10f * animLoad))
-        aura(pal.aura2, Offset(w * 0.94f, h * 0.46f), w * 0.80f)
-        aura(pal.aura3, Offset(w * 0.06f, h * 0.88f), w * 0.85f)
-        // Top-right cyan glow: brightens with GPU load.
-        aura(pal.accent2.copy(alpha = 0.05f + 0.10f * animLoad), Offset(w * 0.86f, h * 0.10f), w * 0.55f)
-    }
-}
 
 @Composable
-internal fun PixelGlacierGlyph(
-    modifier: Modifier = Modifier.size(22.dp),
-    tint: Color = LocalExyPalette.current.accent,
-    centerTint: Color = LocalExyPalette.current.accent2
-) {
-    val pattern = remember {
-        intArrayOf(
-            1, 0, 1, 0, 1,
-            0, 1, 0, 1, 0,
-            1, 0, 2, 0, 1,
-            0, 1, 0, 1, 0,
-            1, 0, 1, 0, 1
-        )
-    }
-    Canvas(modifier = modifier) {
-        val gap = 1.2.dp.toPx()
-        val cell = (size.minDimension - gap * 4f) / 5f
-        for (r in 0 until 5) {
-            for (c in 0 until 5) {
-                val v = pattern[r * 5 + c]
-                if (v > 0) {
-                    drawRect(
-                        color = if (v == 2) centerTint else tint,
-                        topLeft = Offset(c * (cell + gap), r * (cell + gap)),
-                        size = Size(cell, cell)
-                    )
-                }
-            }
+internal fun RegistrationScale(modifier: Modifier = Modifier) {
+    val p = LocalExyPalette.current
+    Canvas(modifier.fillMaxWidth().height(10.dp)) {
+        val n = ((size.width / 6.dp.toPx()).toInt() / 10 * 10).coerceAtLeast(10)
+        for (i in 0..n) {
+            val x = i * (size.width - 1f) / n
+            val h = when { i % 10 == 0 -> 1f; i % 5 == 0 -> .68f; else -> .34f }
+            drawLine(if (i == 0) p.accent else p.inkDim, Offset(x, size.height), Offset(x, size.height * (1 - h)), if (i == 0) 3.dp.toPx() else 1.dp.toPx())
         }
     }
 }
@@ -183,7 +108,7 @@ internal fun PixelProgressBar(
         val segW = 6.dp.toPx()
         val gap = 2.dp.toPx()
         val step = segW + gap
-        val count = (size.width / step).toInt().coerceAtLeast(8)
+        val count = (size.width / step).toInt().coerceAtLeast(1)
         val activeCount = (count * animProgress).toInt()
         for (i in 0 until count) {
             drawRect(
@@ -213,7 +138,7 @@ internal fun ActivityBar(
         val segW = 6.dp.toPx()
         val gap = 2.dp.toPx()
         val step = segW + gap
-        val count = (size.width / step).toInt().coerceAtLeast(8)
+        val count = (size.width / step).toInt().coerceAtLeast(1)
         val window = (count * 0.28f).toInt().coerceAtLeast(3)
         val head = (phase * (count + window)).toInt()
         for (i in 0 until count) {
@@ -226,12 +151,8 @@ internal fun ActivityBar(
     }
 }
 
-/**
- * Full-screen "Dry Ice" modal overlay rendered in its own window layer so the backdrop covers the
- * entire screen (header, tabs, margins, and floating dock) without clipping to the active tab pane.
- */
 @Composable
-internal fun DryIceMorphOverlay(
+internal fun InstrumentOverlay(
     visible: Boolean,
     title: String,
     subtitle: String? = null,
@@ -254,7 +175,7 @@ internal fun DryIceMorphOverlay(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xCC04070E))
+                .background(Color.Black.copy(alpha = .62f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -274,9 +195,9 @@ internal fun DryIceMorphOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(Brush.verticalGradient(listOf(Color(0xFA121C2E), Color(0xFC090D16))))
-                        .border(1.2.dp, Brush.linearGradient(listOf(pal.dryIceRimTop, pal.dryIceRimBottom)), RoundedCornerShape(24.dp))
+                        .clip(androidx.compose.ui.graphics.RectangleShape)
+                        .background(pal.surfaceCore)
+                        .border(1.dp, pal.rimBright)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -288,10 +209,10 @@ internal fun DryIceMorphOverlay(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(title, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 1.6.sp, color = pal.accent2)
                             if (!subtitle.isNullOrBlank()) {
-                                Text(subtitle, fontSize = 11.sp, color = pal.inkMuted, maxLines = 1)
+                                Text(subtitle, fontSize = 13.sp, color = pal.inkMuted)
                             }
                         }
-                        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.cd_close), tint = pal.inkMuted, modifier = Modifier.size(18.dp))
                         }
                     }
@@ -317,223 +238,150 @@ internal fun InfoBubbleSection(
     val pal = LocalExyPalette.current
     AnimatedVisibility(
         visible = expanded,
-        enter = fadeIn(tween(140)) + expandVertically(spring(dampingRatio = 0.78f, stiffness = 460f)),
-        exit = fadeOut(tween(110)) + shrinkVertically(tween(130))
+        enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+        exit = shrinkVertically(tween(150)) + fadeOut(tween(100))
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(top = 7.dp)) {
-            Canvas(modifier = Modifier.padding(start = 14.dp).size(width = 12.dp, height = 6.dp)) {
-                val p = Path().apply {
-                    moveTo(0f, size.height)
-                    lineTo(size.width * 0.5f, 0f)
-                    lineTo(size.width, size.height)
-                    close()
+        Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)
+            .background(pal.popoverBg).border(1.dp, pal.rimActive)) {
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(6.dp).background(pal.accent))
+                Text(tag, modifier = Modifier.weight(1f).padding(start = 8.dp),
+                    style = CardTitleStyle, color = pal.popoverInk)
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Outlined.Close, stringResource(R.string.cd_close_info),
+                        Modifier.size(18.dp), tint = pal.popoverInk)
                 }
-                drawPath(p, color = pal.popoverBg)
-                drawLine(pal.rimActive, Offset(0f, size.height), Offset(size.width * 0.5f, 0f), strokeWidth = 1.dp.toPx())
-                drawLine(pal.rimActive, Offset(size.width * 0.5f, 0f), Offset(size.width, size.height), strokeWidth = 1.dp.toPx())
             }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(pal.popoverBg)
-                    .border(1.dp, pal.rimActive, RoundedCornerShape(15.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(modifier = Modifier.size(5.dp).background(pal.accent2))
-                        Text(tag, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp, color = pal.accent)
-                    }
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = stringResource(R.string.cd_close),
-                        tint = pal.popoverInk.copy(alpha = 0.7f),
-                        modifier = Modifier.size(16.dp).clip(CircleShape).clickable(onClick = onClose)
-                    )
-                }
-                Spacer(Modifier.height(5.dp))
-                Text(explanation, fontSize = 11.5.sp, lineHeight = 16.5.sp, color = pal.popoverInk.copy(alpha = 0.92f))
-            }
+            Text(explanation, fontSize = 14.sp, lineHeight = 20.sp, color = pal.popoverInk,
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 14.dp))
         }
     }
 }
 
-/** Info "i" chip that opens a card's explanation. [warning] switches to an alert icon (used only for real risk). */
 @Composable
-internal fun InfoChip(
-    expanded: Boolean,
-    warning: Boolean = false,
-    onClick: () -> Unit
-) {
-    val pal = LocalExyPalette.current
+private fun HeaderAction(label: String, tint: Color, onClick: () -> Unit) {
+    Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tint,
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp).padding(horizontal = 8.dp)
+            .wrapContentHeight())
+}
+
+@Composable
+internal fun InfoChip(expanded: Boolean, warning: Boolean = false, onClick: () -> Unit) {
+    val p = LocalExyPalette.current
     val view = LocalView.current
-    val scale by animateFloatAsState(if (expanded) 1.12f else 1f, ExpressiveSpring, label = "wScale")
-    val rot by animateFloatAsState(if (expanded) -8f else 0f, ExpressiveSpring, label = "wRot")
-    // 32 dp touch target around the 25 dp visual chip.
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(32.dp)
-            .clip(CircleShape)
-            .clickable { view.hapticTick(); onClick() }
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .graphicsLayer { scaleX = scale; scaleY = scale; rotationZ = rot }
-                .size(25.dp)
-                .glass(
-                    pal,
-                    9.dp,
-                    fill = if (expanded) listOf(pal.dryIceTop, pal.dryIceBottom) else null,
-                    rim = if (expanded) Brush.linearGradient(listOf(pal.dryIceRimTop, pal.dryIceRimBottom)) else null
-                )
-        ) {
-            Icon(
-                imageVector = if (warning) Icons.Outlined.WarningAmber else Icons.Outlined.Info,
-                contentDescription = stringResource(if (expanded) R.string.cd_close_info else R.string.cd_open_info),
-                tint = when {
-                    warning -> pal.warn
-                    expanded -> pal.accent2
-                    else -> pal.accent
-                },
-                modifier = Modifier.size(15.dp)
-            )
+    val ink = when {
+        warning -> p.warn
+        expanded -> p.accent2
+        else -> p.inkMuted
+    }
+    Box(Modifier.size(48.dp).selectable(selected = expanded, role = Role.Button) {
+        view.hapticTick()
+        onClick()
+    }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(29.dp).background(if (expanded) ink else p.surfaceCore)
+            .border(1.dp, if (expanded || warning) ink else p.rimBright),
+            contentAlignment = Alignment.Center) {
+            Icon(if (warning) Icons.Outlined.WarningAmber else Icons.Outlined.Info,
+                stringResource(if (expanded) R.string.cd_close_info else R.string.cd_open_info),
+                Modifier.size(18.dp), tint = if (expanded) p.surfaceCore else ink)
         }
     }
 }
 
 @Composable
-internal fun FrostedSurface(
+internal fun Panel(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 20.dp,
     highlighted: Boolean = false,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val pal = LocalExyPalette.current
-    val baseModifier = modifier
-        .glass(pal, cornerRadius, highlighted = highlighted)
-        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-
-    Column(modifier = baseModifier.padding(14.dp), content = content)
+    val p = LocalExyPalette.current
+    Column(modifier.background(p.surfaceCore)
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)) {
+        Box(Modifier.fillMaxWidth().height(if (highlighted) 3.dp else 1.dp)
+            .background(if (highlighted) p.accent else p.rimSoft))
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), content = content)
+    }
 }
 
 @Composable
-internal fun FrostedHeaderBar(
+internal fun InstrumentHeader(
     title: String,
     showStage: Boolean,
-    rootAvailable: Boolean,
     inSettings: Boolean,
     onToggleSettings: () -> Unit,
     editing: Boolean? = null,
     onToggleEdit: () -> Unit = {}
 ) {
-    val pal = LocalExyPalette.current
-    val rot by animateFloatAsState(if (inSettings) 90f else 0f, ExpressiveSpring, label = "cfgRot")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PixelGlacierGlyph(
-                modifier = Modifier.size(23.dp),
-                tint = if (rootAvailable) pal.accent else pal.danger,
-                centerTint = pal.accent2
-            )
-            AnimatedContent(
-                targetState = title,
-                transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(90)) },
-                label = "headerTitle"
-            ) { text ->
-                Text(
-                    text = text,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 2.4.sp,
-                    fontSize = 15.sp,
-                    color = pal.inkPrimary
-                )
-            }
-            // Pre-release badge: hides automatically once versionName no longer carries an alpha/beta suffix.
+    val p = LocalExyPalette.current
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = p.inkPrimary, fontWeight = FontWeight.Bold, fontSize = 21.sp,
+                letterSpacing = (-.5).sp, modifier = Modifier.semantics { heading() })
             val stage = BuildConfig.VERSION_NAME.substringAfter('-', "").uppercase()
-            if (showStage && stage.isNotEmpty()) {
-                Text(
-                    text = stage,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.2.sp,
-                    fontSize = 10.sp,
-                    color = pal.warn,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .border(1.dp, pal.warn.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 1.dp)
-                )
-            }
+            val label = ChipProfiles.current.name + if (showStage && stage.isNotEmpty()) "  /  $stage" else ""
+            Text(label, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = p.inkMuted)
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Dashboard: pencil icon to choose and reorder cards (turns into a checkmark while editing).
-            if (editing != null) {
-                IconButton(
-                    onClick = onToggleEdit,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .glass(
-                            pal,
-                            20.dp,
-                            fill = if (editing) listOf(pal.dryIceTop, pal.dryIceBottom) else null,
-                            rim = if (editing) Brush.linearGradient(listOf(pal.dryIceRimTop, pal.dryIceRimBottom)) else null
-                        )
-                ) {
-                    Icon(
-                        imageVector = if (editing) Icons.Outlined.Check else Icons.Outlined.Edit,
-                        contentDescription = stringResource(if (editing) R.string.cd_done_dash_edit else R.string.cd_edit_dash),
-                        tint = pal.accent2,
-                        modifier = Modifier.size(18.dp)
-                    )
+        if (editing != null) {
+            HeaderAction(stringResource(if (editing) R.string.cd_done_dash_edit else R.string.cd_edit_dash),
+                if (editing) p.accent else p.inkMuted, onToggleEdit)
+        }
+        if (editing != true) {
+            HeaderAction(stringResource(if (inSettings) R.string.cd_close else R.string.cd_settings),
+                p.inkPrimary, onToggleSettings)
+        }
+    }
+}
+
+@Composable
+internal fun InstrumentTabs(selected: MainTab, onSelect: (MainTab) -> Unit, busyTab: MainTab?) {
+    val p = LocalExyPalette.current
+    val view = LocalView.current
+    BoxWithConstraints(Modifier.fillMaxWidth().background(p.surfaceCore)) {
+        val density = LocalDensity.current
+        val scroll = rememberScrollState()
+        val minWidth = with(density) { 64.sp.toDp() }
+        val tabWidth = maxOf(maxWidth / MainTab.entries.size, minWidth)
+        val tabPx = with(density) { tabWidth.roundToPx() }
+        val viewport = constraints.maxWidth
+        LaunchedEffect(selected, tabPx, viewport) {
+            val center = selected.ordinal * tabPx + tabPx / 2
+            scroll.animateScrollTo((center - viewport / 2).coerceAtLeast(0))
+        }
+        Row(Modifier.horizontalScroll(scroll).selectableGroup()
+            .height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+            MainTab.entries.forEach { tab ->
+                val active = selected == tab
+                val running = busyTab == tab
+                Box(Modifier.width(tabWidth).fillMaxHeight()
+                    .background(if (active) p.inkPrimary else p.surfaceCore)
+                    .selectable(active, role = Role.Tab, onClick = {
+                        if (!active) {
+                            view.hapticTick()
+                            onSelect(tab)
+                        }
+                    }), contentAlignment = Alignment.Center) {
+                    Text(stringResource(tab.labelRes), color = if (active) p.surfaceCore else p.inkPrimary,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 13.sp, textAlign = TextAlign.Center,
+                        modifier = Modifier.heightIn(min = 48.dp).padding(vertical = 6.dp, horizontal = 2.dp).wrapContentHeight())
+                    val rail = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp)
+                    if (running) ActivityBar(modifier = rail)
+                    else if (active) Box(rail.background(p.accent))
                 }
-            }
-            IconButton(
-                onClick = onToggleSettings,
-                modifier = Modifier
-                    .size(40.dp)
-                    .glass(
-                        pal,
-                        20.dp,
-                        fill = if (inSettings) listOf(pal.dryIceTop, pal.dryIceBottom) else null,
-                        rim = if (inSettings) Brush.linearGradient(listOf(pal.dryIceRimTop, pal.dryIceRimBottom)) else null
-                    )
-            ) {
-                Icon(
-                    imageVector = if (inSettings) Icons.Outlined.Close else Icons.Outlined.Settings,
-                    contentDescription = stringResource(R.string.cd_settings),
-                    tint = pal.accent2,
-                    modifier = Modifier.size(19.dp).graphicsLayer { rotationZ = rot }
-                )
             }
         }
     }
 }
 
 @Composable
-internal fun FrostedToast(text: String, accent: Color, onDismiss: () -> Unit) {
+internal fun StatusNotice(text: String, accent: Color, onDismiss: () -> Unit) {
     val pal = LocalExyPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .glass(
-                pal,
-                14.dp,
-                fill = listOf(accent.copy(alpha = 0.20f), accent.copy(alpha = 0.07f)),
-                rim = Brush.linearGradient(listOf(accent.copy(alpha = 0.65f), accent.copy(alpha = 0.20f)))
-            )
+            .panelKey(pal, true)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -544,10 +392,7 @@ internal fun FrostedToast(text: String, accent: Color, onDismiss: () -> Unit) {
     }
 }
 
-/**
- * Success confirmation: floating blue toast above the dock that auto-dismisses after 2.5 s
- * (longer messages stay slightly longer). Tapping dismisses immediately.
- */
+
 @Composable
 internal fun SuccessToast(message: String?, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     val pal = LocalExyPalette.current
@@ -569,12 +414,7 @@ internal fun SuccessToast(message: String?, onDismiss: () -> Unit, modifier: Mod
         Row(
             modifier = Modifier
                 .padding(horizontal = 10.dp)
-                .glass(
-                    pal,
-                    16.dp,
-                    fill = listOf(pal.popoverBg, pal.popoverBg),
-                    rim = Brush.linearGradient(listOf(pal.accent.copy(alpha = 0.75f), pal.accent.copy(alpha = 0.25f)))
-                )
+                .panelKey(pal, true)
                 .clickable(onClick = onDismiss)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -586,19 +426,14 @@ internal fun SuccessToast(message: String?, onDismiss: () -> Unit, modifier: Mod
     }
 }
 
-/** Persistent banner shown when su is denied: without root nothing works, so it must stay prominent. */
+
 @Composable
 internal fun NoRootBanner(busy: Boolean, onRetry: () -> Unit) {
     val pal = LocalExyPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .glass(
-                pal,
-                14.dp,
-                fill = listOf(pal.warn.copy(alpha = 0.16f), pal.warn.copy(alpha = 0.05f)),
-                rim = Brush.linearGradient(listOf(pal.warn.copy(alpha = 0.60f), pal.warn.copy(alpha = 0.18f)))
-            )
+            .panelKey(pal, true)
             .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -609,153 +444,11 @@ internal fun NoRootBanner(busy: Boolean, onRetry: () -> Unit) {
             fontSize = 12.sp,
             modifier = Modifier.weight(1f)
         )
-        GlassMiniButton(stringResource(R.string.action_grant), pal.warn, enabled = !busy, onClick = onRetry)
+        PanelButton(stringResource(R.string.action_grant), pal.warn, enabled = !busy, onClick = onRetry)
     }
 }
-
-/**
- * Liquid Glass / Dry Ice capsule: top specular highlight, frosted translucency, and luminous rim.
- */
 @Composable
-internal fun LiquidDryIceCapsule(
-    modifier: Modifier,
-    cornerRadius: Dp = 22.dp
-) {
-    val pal = LocalExyPalette.current
-    val shape = RoundedCornerShape(cornerRadius)
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    0.0f to pal.dryIceTop,
-                    0.42f to pal.dryIceMid,
-                    1.0f to pal.dryIceBottom
-                )
-            )
-            .border(
-                width = 1.2.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(pal.dryIceRimTop, pal.dryIceRimBottom, pal.dryIceRimTop.copy(alpha = 0.55f))
-                ),
-                shape = shape
-            )
-            .drawWithContent {
-                drawContent()
-                // Thin top specular highlight in frosted liquid-glass style
-                val inset = 12.dp.toPx()
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        listOf(Color.Transparent, Color(0xA6FFFFFF), Color.Transparent)
-                    ),
-                    start = Offset(inset, 2.dp.toPx()),
-                    end = Offset(size.width - inset, 2.dp.toPx()),
-                    strokeWidth = 1.2.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
-            }
-    )
-}
-
-/**
- * Floating frosted-glass dock: icons only (22 dp) centered in each slot; the active tab name
- * is shown in the header bar.
- */
-@Composable
-internal fun FloatingGlassDock(selected: MainTab, onSelect: (MainTab) -> Unit, busyTab: MainTab? = null) {
-    val pal = LocalExyPalette.current
-    val view = LocalView.current
-    val density = LocalDensity.current
-    // Matches MainTab enum order: the capsule slides by ordinal.
-    val entries = remember {
-        listOf(
-            MainTab.DASHBOARD to Icons.Outlined.GridView,
-            MainTab.SWEEP to Icons.Outlined.AutoGraph,
-            MainTab.DIAGNOSTICS to Icons.Outlined.GraphicEq,
-            MainTab.SYSTEM to Icons.Outlined.Memory
-        )
-    }
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .glass(
-                pal,
-                30.dp,
-                fill = listOf(pal.dockTop, pal.dockBottom),
-                rim = Brush.verticalGradient(listOf(pal.rimBright, pal.rimSoft))
-            )
-            .padding(horizontal = 7.dp, vertical = 6.dp)
-    ) {
-        val slotWidth = maxWidth / entries.size
-        val slotPx = with(density) { slotWidth.toPx() }
-        val pillX by animateFloatAsState(
-            targetValue = slotPx * selected.ordinal,
-            animationSpec = ExpressiveSpring,
-            label = "dockSlidePx"
-        )
-
-        // Roomy Liquid Glass / Dry Ice capsule gliding on the GPU at 120 Hz
-        LiquidDryIceCapsule(
-            modifier = Modifier
-                .graphicsLayer { translationX = pillX }
-                .width(slotWidth)
-                .height(48.dp)
-                .padding(horizontal = 3.dp),
-            cornerRadius = 20.dp
-        )
-
-        // Icons only, centered: tab name is displayed in the header.
-        Row(
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            entries.forEach { (tab, icon) ->
-                val isSel = selected == tab
-                val icoScale by animateFloatAsState(if (isSel) 1.1f else 1.0f, ExpressiveSpring, label = "dScale")
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable { if (selected != tab) view.hapticTick(); onSelect(tab) }
-                ) {
-                    Box {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = stringResource(tab.labelRes),
-                            tint = if (isSel) pal.inkPrimary else pal.inkMuted,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .graphicsLayer {
-                                    scaleX = icoScale
-                                    scaleY = icoScale
-                                }
-                        )
-                        // Active test running in this tab: pulsing dot visible from any other tab.
-                        if (tab == busyTab) {
-                            val pulse = rememberInfiniteTransition(label = "dockBusy")
-                            val busyAlpha by pulse.animateFloat(
-                                initialValue = 0.35f,
-                                targetValue = 1f,
-                                animationSpec = infiniteRepeatable(tween(650, easing = LinearEasing), RepeatMode.Reverse),
-                                label = "dockBusyAlpha"
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 5.dp, y = (-3).dp)
-                                    .size(7.dp)
-                                    .graphicsLayer { alpha = busyAlpha }
-                                    .clip(CircleShape)
-                                    .background(pal.accent2)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
+internal fun SelectionPlate(modifier: Modifier) {
+    val p = LocalExyPalette.current
+    Box(modifier.background(p.surfaceCore).border(1.dp, p.inkPrimary))
 }

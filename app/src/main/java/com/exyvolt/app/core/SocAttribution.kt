@@ -74,6 +74,9 @@ object SocAttribution {
         val maxMhz = (profile.gpuMaxKhz / 1000.0).coerceAtLeast(100.0)
         val fFrac = if (gpu.mhz > 0) (gpu.mhz / maxMhz).coerceIn(0.08, 1.25) else 0.25
         val maxMv = (profile.referenceG3d.maxOfOrNull { it.second / 1000.0 } ?: 750.0).coerceAtLeast(450.0)
+        gpu.meanFv2?.takeIf { it.isFinite() && it > 0.0 }?.let {
+            return profile.gpuNominalMaxMw * active * it / (maxMhz * maxMv * maxMv)
+        }
         val vFrac = if (gpu.mv > 0.0) (gpu.mv / maxMv).coerceIn(0.45, 1.25) else 1.0
         return profile.gpuNominalMaxMw * active * fFrac * vFrac * vFrac
     }
@@ -103,7 +106,7 @@ object SocAttribution {
 
         /** Updates the idle platform floor if [pb] is discharging with both CPU and GPU quiet. */
         fun observe(pb: PowerBreakdown, profile: ChipProfile = ChipProfiles.current): Double? {
-            val bat = pb.batteryMw ?: return null
+            val bat = pb.batteryMw?.takeIf { it.isFinite() && it >= MIN_BASE_MW } ?: return null
             if (activeCpuCores(pb) > QUIET_CPU_CORES || gpuActive(pb) > QUIET_GPU_ACTIVE) return null
             val cpuP = pb.blocks.filter { it.domain != "G3D" }.sumOf(::cpuPriorMw)
             val gpuP = pb.blocks.firstOrNull { it.domain == "G3D" }?.let { gpuPriorMw(it, profile) } ?: 0.0
@@ -126,7 +129,7 @@ object SocAttribution {
          * when available, or a sensible brightness-informed seed if the session started mid-load.
          */
         fun estimateBaseMw(pb: PowerBreakdown): Double {
-            val bat = pb.batteryMw ?: return DEFAULT_IDLE_CORE_MW
+            val bat = pb.batteryMw?.takeIf { it.isFinite() && it > 0.0 } ?: return DEFAULT_IDLE_CORE_MW
             val blMw = (pb.backlightFraction ?: DEFAULT_BACKLIGHT).coerceIn(0.0, 1.0) * OLED_FULL_MW
             val learned = baseAtZeroBlMw
             return if (learned != null) {
@@ -155,6 +158,7 @@ object SocAttribution {
                 blocks = pb.blocks.map { b ->
                     if (b.domain == "G3D") b.copy(measuredMw = gpuPriorMw(b, profile)) else b
                 },
+                batteryMw = null,
                 baseMw = null,
                 cpuScale = null,
                 source = PowerSource.ESTIMATE_CHARGING
@@ -174,52 +178,41 @@ object SocAttribution {
                 sigmas[i] = if (b.dynFactor != null) CPU_SIGMA_CAL else CPU_SIGMA_UNCAL
             }
         }
-        priors[nBlocks] = baseMw.coerceIn(MIN_BASE_MW, bat)
+        priors[nBlocks] = baseMw.coerceIn(minOf(MIN_BASE_MW, bat), bat)
         sigmas[nBlocks] = REST_SIGMA
 
         // Iterative non-negative MAP projection enforcing sum(x) == bat and x[i] >= 0.
         val x = priors.copyOf()
-        val pinnedZero = BooleanArray(nBlocks + 1)
-        repeat(4) {
+        val weights = DoubleArray(x.size) { i ->
+            val sd = sigmas[i] * priors[i]
+            sd * sd
+        }
+        // Every clamped component leaves the free set, so at most x.size passes are needed.
+        for (pass in x.indices) {
             val residual = bat - x.sum()
-            if (abs(residual) < 1e-4) return@repeat
-            var sumW = 0.0
-            val w = DoubleArray(nBlocks + 1)
+            if (abs(residual) < 1e-7) break
+            val sumW = weights.sum()
+            if (sumW <= 0.0) break
+            var clamped = false
             for (i in x.indices) {
-                if (!pinnedZero[i]) {
-                    val sd = sigmas[i] * priors[i]
-                    val wi = sd * sd
-                    w[i] = wi
-                    sumW += wi
+                if (weights[i] == 0.0) continue
+                val next = x[i] + residual * weights[i] / sumW
+                if (next < 0.0) {
+                    weights[i] = 0.0
+                    clamped = true
                 }
+                x[i] = next.coerceAtLeast(0.0)
             }
-            if (sumW <= 1e-9) {
-                // All SoC priors are zero (deep idle): non-SoC Rest accounts for the entire battery draw.
-                x[nBlocks] = (x[nBlocks] + residual).coerceAtLeast(0.0)
-                return@repeat
-            }
-            var clampedAny = false
-            for (i in x.indices) {
-                if (!pinnedZero[i]) {
-                    val next = x[i] + residual * (w[i] / sumW)
-                    if (next < 0.0) {
-                        x[i] = 0.0
-                        pinnedZero[i] = true
-                        clampedAny = true
-                    } else {
-                        x[i] = next
-                    }
-                }
-            }
-            if (!clampedAny) return@repeat
+            if (!clamped) break
         }
 
         // Apply fast-snap adaptive smoothing ONLY on non-coulomb (TRAPEZOIDAL ADC) readings.
         val finalBlockMw = DoubleArray(nBlocks) { x[it] }
         var finalRestMw = x[nBlocks].coerceAtLeast(0.0)
-        if (pb.source == PowerSource.TRAPEZOIDAL && prev != null && prev.batteryMw != null) {
+        if (pb.source == PowerSource.TRAPEZOIDAL && prev?.source == PowerSource.TRAPEZOIDAL && prev.batteryMw != null && prev.fromCurve == pb.fromCurve) {
             val prevByDomain = prev.blocks.associate { it.domain to it.totalMw }
             for (i in 0 until nBlocks) {
+                if (pb.blocks[i].active <= 0.0) continue
                 val p0 = prevByDomain[pb.blocks[i].domain] ?: continue
                 val p1 = finalBlockMw[i]
                 val delta = abs(p1 - p0)
@@ -252,16 +245,7 @@ object SocAttribution {
             ratio.takeIf { abs(it - 1.0) >= 0.08 }
         } else null
 
-        val outBlocks = pb.blocks.mapIndexed { i, b ->
-            val v = finalBlockMw[i]
-            if (b.domain == "G3D") {
-                // Tag GPU as battery-reconciled only when GPU had real activity; quiet GPU still gets exact reconciled value.
-                b.copy(measuredMw = v)
-            } else {
-                b.copy(measuredMw = v)
-            }
-        }
-
+        val outBlocks = pb.blocks.mapIndexed { i, b -> b.copy(measuredMw = finalBlockMw[i]) }
         return pb.copy(
             blocks = outBlocks,
             baseMw = finalRestMw,

@@ -47,12 +47,16 @@ object ProbePolicy {
     private val ALLOWED_WRITE_PREFIXES: List<String> by lazy { allowedWritePrefixes(ChipProfiles.current) }
 
     fun allowedWritePrefixes(profile: ChipProfile): List<String> =
-        listOf("${profile.gpuDevfreqDir}/", "/sys/class/devfreq/17000010") +
+        listOf(
+            "${profile.gpuDevfreqDir}/",
+            "/sys/kernel/gpu/gpu_max_clock",
+            "/sys/kernel/gpu/gpu_siop_max_clock",
+            "/sys/class/devfreq/17000010"
+        ) +
             profile.policies.map { "/sys/devices/system/cpu/cpufreq/$it/" } +
             listOf(
                 "/sys/devices/platform/exynos-dsufreq/dsufreq/",
                 "/sys/class/power_supply/battery/batt_slate_mode",
-                HardwareSpec.SIOP_DISABLE_FILE,
                 "${HardwareSpec.KSU_MOD_DIR}/"
             )
 
@@ -81,7 +85,8 @@ object ProbePolicy {
                 debugMessage = { "Escrita bloqueada por segurança: '$path' contém '$bad'." }
             )
         }
-        val allowed = ALLOWED_WRITE_PREFIXES.any { path.startsWith(it) } ||
+        val allowed = path == HardwareSpec.SIOP_DISABLE_FILE ||
+            ALLOWED_WRITE_PREFIXES.any { path.startsWith(it) } ||
             appDirPrefixes.any { path.startsWith(it) }
         coreRequire(
             allowed,

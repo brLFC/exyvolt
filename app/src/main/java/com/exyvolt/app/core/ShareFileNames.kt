@@ -52,4 +52,14 @@ object ShareFileNames {
         val k = kind.replace(UNSAFE_CHARS, "_").trim('_').ifEmpty { "Card" }
         return sanitize("ExyVolt_${k}_${socToken(soc)}_$stamp", "png", fallbackBase = "ExyVolt_Card")
     }
+
+    /** Standard `.csv` filename for recorded telemetry sessions (`exyvolt-<kind>-<soc>-<yyyyMMdd-HHmm>.csv`). */
+    fun csvFileName(kind: String, soc: String?, stamp: String = timestamp()): String {
+        val k = kind.lowercase(Locale.US).replace(UNSAFE_CHARS, "-").trim('-').ifEmpty { "session" }
+        return sanitize("exyvolt-$k-${socToken(soc)}-$stamp", "csv", fallbackBase = "exyvolt-session")
+    }
+
+    /** Standard `.txt` filename for exported GPU voltage curves (`exyvolt-curva-<soc>-<yyyyMMdd-HHmm>.txt`). */
+    fun curveFileName(soc: String?, stamp: String = timestamp()): String =
+        sanitize("exyvolt-curva-${socToken(soc)}-$stamp", "txt", fallbackBase = "exyvolt-curva")
 }

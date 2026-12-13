@@ -2,7 +2,6 @@ package com.exyvolt.app.ui
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -33,7 +32,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -51,13 +49,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-        )
+        enableEdgeToEdge()
         setContent {
             val state by vm.ui.collectAsStateWithLifecycle()
-            ExyVoltTheme {
+            val finish = state.appearance.finish(androidx.compose.foundation.isSystemInDarkTheme())
+            DisposableEffect(finish) {
+                val light = finish == com.exyvolt.app.core.InstrumentFinish.LIGHT
+                val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                bars.isAppearanceLightStatusBars = light
+                bars.isAppearanceLightNavigationBars = light
+                window.isNavigationBarContrastEnforced = false
+                onDispose { }
+            }
+            ExyVoltTheme(finish) {
                 ExyVoltApp(state = state, vm = vm)
             }
         }
@@ -101,8 +105,8 @@ fun ExyVoltApp(state: KernelUiState, vm: KernelViewModel) {
         vm.toggleDashEdit()
     }
 
-    // Auto-Sweep, Silicon DNA, and calibration take minutes: screen off would pause workloads and skew results.
-    val keepAwake = state.sweep.running || state.dna.running || state.powerCalState.running
+    // Auto-Sweep, Silicon DNA, Efficiency Map, calibration, and 15s confirmation must keep the display awake.
+    val keepAwake = state.sweep.running || state.dna.running || state.effMap.running || state.powerCalState.running || state.pendingConfirm != null
     val hostView = LocalView.current
     DisposableEffect(keepAwake) {
         hostView.keepScreenOn = keepAwake
@@ -114,11 +118,6 @@ fun ExyVoltApp(state: KernelUiState, vm: KernelViewModel) {
             .fillMaxSize()
             .background(pal.bgMid)
     ) {
-        FrozenPixelBackdrop(
-            gpuTempC = state.telemetry?.thermalsC?.get("G3D"),
-            gpuCurKhz = state.telemetry?.gpuCurKhz?.toIntOrNull() ?: 0
-        )
-
         if (state.showOnboarding) {
             WelcomeOnboardingScreen(state = state, vm = vm)
         } else {
@@ -127,24 +126,31 @@ fun ExyVoltApp(state: KernelUiState, vm: KernelViewModel) {
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = 12.dp)
             ) {
                 Spacer(Modifier.height(10.dp))
                 val onDashboard = !state.showSettings && state.tab == MainTab.DASHBOARD
-                FrostedHeaderBar(
+                InstrumentHeader(
                     title = when {
                         state.showSettings -> stringResource(R.string.header_settings)
                         onDashboard -> "EXYVOLT"
-                        else -> stringResource(state.tab.labelRes).uppercase()
+                        else -> stringResource(state.tab.labelRes)
                     },
                     showStage = onDashboard,
-                    rootAvailable = state.rootGranted || !state.rootChecked,
                     inSettings = state.showSettings,
                     onToggleSettings = vm::toggleSettings,
                     editing = if (onDashboard) state.dashEditing else null,
                     onToggleEdit = vm::toggleDashEdit
                 )
                 Spacer(Modifier.height(6.dp))
+
+                if (!state.showSettings) {
+                    InstrumentTabs(state.tab, vm::selectTab, when {
+                        state.sweep.running || state.dna.running || state.effMap.running -> MainTab.SWEEP
+                        state.powerCalState.running -> MainTab.DIAGNOSTICS
+                        else -> null
+                    })
+                } else RegistrationScale()
 
                 // Fixed height slot so the activity bar never shifts layout between operations.
                 Box(modifier = Modifier.fillMaxWidth().height(3.dp)) {
@@ -157,26 +163,27 @@ fun ExyVoltApp(state: KernelUiState, vm: KernelViewModel) {
                     Spacer(Modifier.height(6.dp))
                 }
 
-                // Errors stay visible until dismissed; successes auto-dismiss via the blue toast.
+                // Errors stay visible until dismissed; successes auto-dismiss after a short delay.
                 state.error?.let {
-                    FrostedToast(it, pal.danger, vm::clearError)
+                    StatusNotice(it, pal.danger, vm::clearError)
                     Spacer(Modifier.height(6.dp))
                 }
 
                 Box(modifier = Modifier.weight(1f)) {
-                    if (state.showSettings) {
-                        SettingsOverlayScreen(state = state, vm = vm)
-                    } else {
-                        AnimatedContent(
-                            targetState = state.tab,
-                            transitionSpec = {
-                                fadeIn(tween(110, easing = FastOutSlowInEasing)) togetherWith
-                                    fadeOut(tween(80, easing = FastOutSlowInEasing))
-                            },
-                            label = "mainTabAnim"
-                        ) { tab ->
+                    val screens = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+                    AnimatedContent(
+                        targetState = state.tab.takeUnless { state.showSettings },
+                        transitionSpec = {
+                            fadeIn(tween(145, delayMillis = 40, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(90))
+                        },
+                        label = "mainTabAnim"
+                    ) { tab ->
+                        screens.SaveableStateProvider(tab?.name ?: "settings") {
                             when (tab) {
+                                null -> SettingsOverlayScreen(state, vm)
                                 MainTab.DASHBOARD -> InstrumentDashboard(state, vm)
+                                MainTab.PROFILES -> ProfilesScreen(state, vm)
                                 MainTab.SWEEP -> InstrumentSweep(state, vm)
                                 MainTab.DIAGNOSTICS -> InstrumentDiagnostics(state, vm)
                                 MainTab.SYSTEM -> GovernorClockManagerPane(state, vm)
@@ -190,17 +197,7 @@ fun ExyVoltApp(state: KernelUiState, vm: KernelViewModel) {
                     )
                 }
 
-                Spacer(Modifier.height(6.dp))
-                FloatingGlassDock(
-                    selected = state.tab,
-                    onSelect = vm::selectTab,
-                    busyTab = when {
-                        state.sweep.running || state.dna.running -> MainTab.SWEEP
-                        state.powerCalState.running -> MainTab.DIAGNOSTICS
-                        else -> null
-                    }
-                )
-                Spacer(Modifier.height(10.dp))
+
             }
         }
     }
@@ -212,7 +209,7 @@ fun ExyVoltApp(state: KernelUiState, vm: KernelViewModel) {
             title = { Text(pending.title, fontWeight = FontWeight.SemiBold, color = pal.inkPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(pending.detail, fontSize = 13.sp, color = pal.inkMuted)
+                    Text(pending.detail, fontSize = 15.sp, lineHeight = 21.sp, color = pal.inkMuted)
                     PixelProgressBar(progress = pending.secondsLeft / 15f, color = pal.warn)
                     Text(
                         text = stringResource(R.string.confirm_auto_revert, pending.secondsLeft),

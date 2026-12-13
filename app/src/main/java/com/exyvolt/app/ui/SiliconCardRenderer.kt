@@ -1,11 +1,11 @@
 package com.exyvolt.app.ui
 
+import com.exyvolt.app.core.InstrumentFinish
+import com.exyvolt.app.core.instrumentSheet
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.Typeface
 import java.io.File
 import java.io.FileOutputStream
@@ -35,7 +35,7 @@ internal data class SiliconQualityCardSpec(
 )
 
 /**
- * Renders the ExyVolt dry-ice frosted PNG summary card for Silicon Quality (1080×1350 minimum,
+ * Renders the ExyVolt PNG instrument report for Silicon Quality (1080×1350 minimum,
  * expanding vertically if a chip exposes more domains than fit comfortably in 4:5).
  */
 internal object SiliconCardRenderer {
@@ -56,7 +56,7 @@ internal object SiliconCardRenderer {
     }
 
     /** Renders [spec] into [outFile] as a 100%-quality PNG. */
-    fun renderPng(spec: SiliconQualityCardSpec, outFile: File): File {
+    fun renderPng(spec: SiliconQualityCardSpec, outFile: File, finish: InstrumentFinish = InstrumentFinish.LIGHT): File {
         val w = CARD_WIDTH
         val h = computeHeight(
             domainCount = spec.domains.size,
@@ -68,59 +68,43 @@ internal object SiliconCardRenderer {
         try {
             val c = Canvas(bmp)
 
-            // Deep midnight backdrop + frosted dry-ice card surface matching Silicon DNA.
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(0f, 0f, 0f, h.toFloat(), 0xFF101520.toInt(), 0xFF070A10.toInt(), Shader.TileMode.CLAMP)
-            }
-            c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
-
-            val cardRect = RectF(OUTER_PAD, OUTER_PAD, w - OUTER_PAD, h - OUTER_PAD)
-            val cardFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(OUTER_PAD, OUTER_PAD, OUTER_PAD, h - OUTER_PAD, 0x262196F3, 0xCC0D1018.toInt(), Shader.TileMode.CLAMP)
-            }
-            c.drawRoundRect(cardRect, 48f, 48f, cardFill)
-            val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 3f
-                color = 0xAA7DD3FC.toInt()
-            }
-            c.drawRoundRect(cardRect, 48f, 48f, rimPaint)
+            c.instrumentSheet(finish, "03")
 
             val mono = Typeface.MONOSPACE
             val sans = Typeface.SANS_SERIF
 
             val headerP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF7DD3FC.toInt()
+                color = finish.red
                 typeface = Typeface.create(mono, Typeface.BOLD)
                 textSize = 30f
                 letterSpacing = 0.14f
             }
             val chipP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFF5F9FF.toInt()
+                color = finish.ink
                 typeface = Typeface.create(sans, Typeface.BOLD)
                 textSize = 38f
             }
             val metaP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF9AA8BC.toInt()
+                color = finish.muted
                 typeface = mono
                 textSize = 24f
             }
             val heroP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFF5F9FF.toInt()
+                color = finish.ink
                 typeface = Typeface.create(mono, Typeface.BOLD)
                 textSize = 86f
             }
             val heroSubP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF7DD3FC.toInt()
+                color = finish.red
                 typeface = sans
                 textSize = 27f
             }
             val dividerP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0x287DD3FC
+                color = finish.rule
                 strokeWidth = 2f
             }
             val rowDividerP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0x16FFFFFF
+                color = finish.rule
                 strokeWidth = 1.5f
             }
 
@@ -137,35 +121,35 @@ internal object SiliconCardRenderer {
 
             // Domain rows with ASV group badge and segmented group bar.
             val domLabelP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFF5F9FF.toInt()
+                color = finish.ink
                 typeface = Typeface.create(sans, Typeface.BOLD)
                 textSize = 28f
             }
-            val badgeFillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x247DD3FC }
+            val badgeFillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = finish.paper }
             val badgeRimP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 1.6f
-                color = 0x777DD3FC
+                color = finish.red
             }
             val badgeTextP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF7DD3FC.toInt()
+                color = finish.red
                 typeface = Typeface.create(mono, Typeface.BOLD)
                 textSize = 22f
             }
             val marginOkP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFF5F9FF.toInt()
+                color = finish.ink
                 typeface = Typeface.create(mono, Typeface.BOLD)
                 textSize = 31f
             }
-            val marginWarnP = Paint(marginOkP).apply { color = 0xFFFBBF24.toInt() }
-            val marginDimP = Paint(marginOkP).apply { color = 0xFF6B7A90.toInt() }
+            val marginWarnP = Paint(marginOkP).apply { color = finish.amber }
+            val marginDimP = Paint(marginOkP).apply { color = finish.muted }
             val subRightP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF9AA8BC.toInt()
+                color = finish.muted
                 typeface = mono
                 textSize = 21f
             }
-            val barLitP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF7DD3FC.toInt() }
-            val barDimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x22FFFFFF }
+            val barLitP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = finish.red }
+            val barDimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = finish.rule }
 
             val segments = spec.groupCount.coerceIn(2, 16)
             var y = DOMAIN_START_Y
@@ -177,8 +161,8 @@ internal object SiliconCardRenderer {
                 val badgeLeft = CONTENT_LEFT + labelW + 16f
                 val grpW = badgeTextP.measureText(grpText)
                 val badgeRect = RectF(badgeLeft, topBaseline - 25f, badgeLeft + grpW + 22f, topBaseline + 7f)
-                c.drawRoundRect(badgeRect, 10f, 10f, badgeFillP)
-                c.drawRoundRect(badgeRect, 10f, 10f, badgeRimP)
+                c.drawRect(badgeRect, badgeFillP)
+                c.drawRect(badgeRect, badgeRimP)
                 c.drawText(grpText, badgeLeft + 11f, topBaseline - 2f, badgeTextP)
 
                 val mPaint = when {
@@ -197,7 +181,7 @@ internal object SiliconCardRenderer {
                 for (i in 0 until segments) {
                     val sx = CONTENT_LEFT + i * (segW + gap)
                     val lit = row.group != null && i <= row.group
-                    c.drawRoundRect(RectF(sx, barTop, sx + segW, barBot), 3f, 3f, if (lit) barLitP else barDimP)
+                    c.drawRect(RectF(sx, barTop, sx + segW, barBot), if (lit) barLitP else barDimP)
                 }
                 if (row.subText.isNotBlank()) {
                     drawFittedRight(c, row.subText, CONTENT_RIGHT, y + 63f, 380f, subRightP, 16f)
@@ -211,7 +195,7 @@ internal object SiliconCardRenderer {
 
             if (!spec.uvNotice.isNullOrBlank()) {
                 val warnP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0xFFFBBF24.toInt()
+                    color = finish.amber
                     typeface = sans
                     textSize = 22f
                 }
@@ -222,7 +206,7 @@ internal object SiliconCardRenderer {
 
             if (!spec.otherGroupsLine.isNullOrBlank()) {
                 val otherP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0xFF9AA8BC.toInt()
+                    color = finish.muted
                     typeface = mono
                     textSize = 21f
                 }
@@ -230,11 +214,11 @@ internal object SiliconCardRenderer {
                 drawFittedLeft(c, spec.otherGroupsLine, CONTENT_LEFT, y, CONTENT_WIDTH - 4f, otherP, 11f)
             }
 
-            // Footer pinned cleanly to the bottom of the frosted frame.
+            // Footer pinned cleanly to the bottom of the report.
             val footerY = h - OUTER_PAD - 44f
             c.drawLine(CONTENT_LEFT, footerY - 36f, CONTENT_RIGHT, footerY - 36f, rowDividerP)
             val footerP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF7E8FA6.toInt()
+                color = finish.muted
                 typeface = mono
                 textSize = 22f
             }

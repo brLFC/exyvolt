@@ -22,15 +22,28 @@ object SiopSync {
     /** Tolerance between file mtime (whole seconds) and process start time. */
     private const val SLACK_S = 1.0
 
-    private val FILE = HardwareSpec.SIOP_DISABLE_FILE
-    private val DIR = FILE.substringBeforeLast('/')
+    private const val FILE = HardwareSpec.SIOP_DISABLE_FILE
 
-    /** Emits SIOP_FILE, and when present: SIOP_MT (file mtime), SIOP_BT (btime), and SIOP_ST (SDHMS starttime in ticks). */
+    /** Shared by the fast tick and the restart transaction. Unavailable is not "enabled". */
+    internal val markerProbe = """
+        F=$FILE; D=§{F%/*}; marker=?
+        if [ -d "§D" ] && [ -r "§D" ] && [ -x "§D" ] && [ ! -L "§D" ] && [ ! -L "§F" ]; then
+          if [ -f "§F" ]; then marker=1; elif [ ! -e "§F" ]; then marker=0; fi
+        fi
+    """.trimIndent().replace('§', '$')
+
+    internal fun disabled(marker: String?): Boolean? = when (marker) {
+        "0" -> false
+        "1" -> true
+        else -> null
+    }
+
+    /** A readable file may still be newer than the running SDHMS process. */
     fun syncScript(): String = """
-        F=$FILE
-        if [ -e §F ]; then
-          echo SIOP_FILE=1
-          echo "SIOP_MT=§(stat -c %Y §F)"
+        $markerProbe
+        echo "SIOP_FILE=§marker"
+        if [ "§marker" = 1 ]; then
+          echo "SIOP_MT=§(stat -c %Y "§F")"
           while read -r k v _; do [ "§k" = btime ] && echo "SIOP_BT=§v"; done < /proc/stat
           p=§(pidof $PKG); p=§{p%% *}
           if [ -n "§p" ] && read -r l < /proc/§p/stat; then
@@ -38,8 +51,6 @@ object SiopSync {
             f() { echo "SIOP_ST=§{20}"; }
             f §l
           fi
-        else
-          echo SIOP_FILE=0
         fi
     """.trimIndent().replace('§', '$')
 
@@ -58,43 +69,96 @@ object SiopSync {
      * Emits FILE_OK, OLD, NEW, LVL (when file exists and process restarted), and HAS (final file state).
      */
     fun restartScript(disable: Boolean?): String {
-        val fileOp = when (disable) {
-            true -> "mkdir -p $DIR && touch §F && chown system:system §F && chmod 600 §F && echo FILE_OK=1"
-            false -> "rm -f §F && echo FILE_OK=1"
-            null -> "echo FILE_OK=1"
+        if (disable != null) ProbePolicy.assertWritablePath(FILE)
+        // Restart-only must never emit commands that modify the marker.
+        val writeFunction = if (disable == null) "" else """
+            set_marker() {
+              [ "§marker" != '?' ] || return 1
+              [ "§marker" = "§1" ] && return 0
+              if [ "§1" = 0 ]; then
+                rm -f "§F" || return 1
+              else
+                touch "§F" || return 1
+                if ! (chown system:system "§F" && chmod 600 "§F" &&
+                      chcon u:object_r:system_app_data_file:s0 "§F"); then
+                  rm -f "§F"
+                  return 1
+                fi
+              fi
+            }
+        """.trimIndent()
+        val expected = when (disable) {
+            true -> "1"
+            false -> "0"
+            null -> "§marker"
         }
+        val apply = if (disable == null) "" else """set_marker "§expected" || return 1"""
+        // If the old process rejects the signal it is still using the previous setting.
+        val undo = if (disable == null) "" else """
+            $markerProbe
+            if [ "§marker" = "§expected" ] && same_dir "§o"; then set_marker "§prior"; fi
+        """.trimIndent()
         return """
-            F=$FILE
-            o=§(pidof $PKG); o=§{o%% *}
-            $fileOp
-            n=
-            if [ -n "§o" ]; then
-              kill §o
-              i=0
-              while [ §i -lt 32 ]; do
-                n=§(pidof $PKG); n=§{n%% *}
-                [ -n "§n" ] && [ "§n" != "§o" ] && break
-                n=; sleep 0.25; i=§((i + 1))
-              done
-            fi
-            echo "OLD=§o"
-            echo "NEW=§n"
-            if [ -n "§n" ] && [ -e §F ]; then
-              i=0
-              while [ §i -lt 16 ]; do
-                l=; read -r l 2>/dev/null < $SIOP_LEVEL
-                [ "§l" = 100 ] && break
-                sleep 0.25; i=§((i + 1))
-              done
-              echo "LVL=§l"
-            fi
-            [ -e §F ] && echo HAS=1 || echo HAS=0
-            true
+            (
+              same_dir() {
+                case "§1" in ''|*[!0-9]*|0|1) return 1 ;; esac
+                [ "§D" -ef "/proc/§1/root§{D#/proc/1/root}" ]
+              }
+              $writeFunction
+              update_siop() {
+                $markerProbe
+                [ "§marker" != '?' ] || return 1
+                o=§(pidof $PKG); o=§{o%% *}
+                if [ -n "§o" ]; then same_dir "§o" || return 1; fi
+                prior=§marker
+                expected=$expected
+                $apply
+                $markerProbe
+                [ "§marker" = "§expected" ] || return 1
+                echo FILE_OK=1
+                echo "OLD=§o"
+                n=
+                if [ -n "§o" ]; then
+                  if ! kill §o; then
+                    $undo
+                    return 1
+                  fi
+                  i=0
+                  while [ §i -lt 32 ]; do
+                    n=§(pidof $PKG); n=§{n%% *}
+                    [ -n "§n" ] && [ "§n" != "§o" ] && same_dir "§n" && break
+                    n=; sleep 0.25; i=§((i + 1))
+                  done
+                  if [ -z "§n" ]; then
+                    $undo
+                    return 1
+                  fi
+                fi
+                echo "NEW=§n"
+                if [ -n "§n" ] && [ "§expected" = 1 ]; then
+                  i=0
+                  while [ §i -lt 16 ]; do
+                    l=; read -r l 2>/dev/null < $SIOP_LEVEL
+                    [ "§l" = 100 ] && break
+                    sleep 0.25; i=§((i + 1))
+                  done
+                  echo "LVL=§l"
+                fi
+                $markerProbe
+                if [ -n "§n" ]; then same_dir "§n" || return 1; fi
+                echo "HAS=§marker"
+                [ "§marker" = "§expected" ]
+              }
+              update_siop
+            )
         """.trimIndent().replace('§', '$')
     }
 
     data class Restart(val fileOk: Boolean, val oldPid: String, val newPid: String, val siopLevel: String?, val fileExists: Boolean) {
-        val restarted: Boolean get() = newPid.isNotEmpty()
+        val restarted: Boolean get() = newPid.isNotEmpty() && newPid != oldPid
+
+        fun verified(disable: Boolean?): Boolean =
+            fileOk && (oldPid.isEmpty() || restarted) && (disable == null || fileExists == disable)
 
         /** Disabled and restarted, but the SDHMS charging limit remained stuck below 100. */
         val chargeStillLimited: Boolean get() = restarted && fileExists && siopLevel != null && siopLevel != "100"
@@ -108,7 +172,9 @@ object SiopSync {
 
     fun parseRestart(out: String): Restart {
         val kv = kv(out)
-        return Restart(kv["FILE_OK"] == "1", kv["OLD"].orEmpty(), kv["NEW"].orEmpty(), kv["LVL"]?.takeIf { it.isNotEmpty() }, kv["HAS"] == "1")
+        val has = disabled(kv["HAS"])
+        val complete = kv["FILE_OK"] == "1" && "OLD" in kv && "NEW" in kv && has != null
+        return Restart(complete, kv["OLD"].orEmpty(), kv["NEW"].orEmpty(), kv["LVL"]?.takeIf { it.isNotEmpty() }, has == true)
     }
 
     /** User-facing status message describing what occurred ([disable] as in [restartScript]). */

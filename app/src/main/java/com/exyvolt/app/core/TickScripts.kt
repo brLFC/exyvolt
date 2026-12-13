@@ -84,6 +84,20 @@ internal object TickScripts {
     private fun nextMark(out: String, from: Int): Int =
         listOf(SEC_CLOCKS, SEC_BATTERY).map { out.indexOf(it, from) }.filter { it >= 0 }.minOrNull() ?: out.length
 
+    /** Sample the CPU parameters of this chip only. Unknown is distinct from stock. */
+    internal fun cpuCurveStatus(p: ChipProfile): String = """
+            if [ -d /sys/module/te_curve ]; then
+              uv=0
+              for k in ${p.clusters.joinToString(" ") { it.key }}; do
+                f=/sys/module/te_curve/parameters/§k
+                if [ ! -r "§f" ]; then uv=?; continue; fi
+                rd "§f" ''
+                case "§v" in *-*) uv=1; break ;; esac
+              done
+              echo "CURVE_CPU=§uv"
+            fi
+    """.trimIndent().replace('§', '$')
+
     private fun telemetryBody(p: ChipProfile, withPower: Boolean, fgPath: String? = null): String {
         val df = p.gpuDevfreqDir
         val dsu = HardwareSpec.DSU_DIR
@@ -94,7 +108,9 @@ internal object TickScripts {
             u=§USER_ID; [ -n "§u" ] || u=§(id -u 2>/dev/null || echo -1); echo "UID=§u"
             m=; for d in /sys/module/te_*; do [ -d "§d" ] && m="§m§{d##*/} "; done; echo "MODS=§m"
             rd /sys/module/te_curve/parameters/g3d ''; echo "CURVE_G3D=§v"
-            s=0; [ -e ${HardwareSpec.SIOP_DISABLE_FILE} ] && s=1; echo "SIOP=§s"
+            ${cpuCurveStatus(p).replace("\n", "\n            ")}
+            ${SiopSync.markerProbe.replace("\n", "\n            ")}
+            echo "SIOP=§marker"
             rd $df/cur_freq; echo "GPU_CUR=§v"
             rd /sys/kernel/gpu/gpu_clock; echo "GPU_SYSFS=§v"
             rd $df/min_freq; echo "GPU_MIN=§v"
