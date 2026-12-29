@@ -1,0 +1,6 @@
+# Shell scripts and props are packaged in the APK and run on the device: keep LF on Windows checkouts.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.ko binary
+*.png binary
+*.webp binary

@@ -63,26 +63,59 @@ ExyVolt loads four small GPL-2.0 kernel modules (`te_asv`, `te_curve`, `te_gguar
 
 ## Building from Source
 
+These steps are for an x86-64 computer running Linux or Windows.
+
 ### Prerequisites
 
-- JDK 17 (`JAVA_HOME`)
-- Android SDK (`ANDROID_HOME`, `compileSdk 35`)
-- Gradle 9.9 or newer (CI uses 9.9.3; the repository has no wrapper)
+- [JDK 17](https://adoptium.net/temurin/releases/?version=17)
+- Android SDK, from [Android Studio](https://developer.android.com/studio) or the command-line tools, with `platforms;android-35` and `build-tools;34.0.0`
+- [Gradle](https://gradle.org/install/) 9.9 or newer on your `PATH` (CI uses 9.9.3; the repository has no wrapper)
+- Git
 
-### Release Build & Unit Tests
+If you use the command-line tools, install the SDK packages and accept the licenses:
 
 ```bash
+sdkmanager "platforms;android-35" "build-tools;34.0.0"
+sdkmanager --licenses
+```
+
+### Linux
+
+Adjust the two paths to your installation:
+
+```bash
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+export ANDROID_HOME="$HOME/Android/Sdk"
+
+git clone https://github.com/brLFC/exyvolt.git
+cd exyvolt
 gradle :app:assembleRelease :app:testReleaseUnitTest
 ```
 
-On Termux (ARM64 on-device builds), pass Termux's native `aapt2`:
+### Windows (PowerShell)
+
+Adjust the two paths to your installation:
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+
+git clone https://github.com/brLFC/exyvolt.git
+cd exyvolt
+gradle :app:assembleRelease
+```
+
+Some unit tests run Unix shell scripts. To run `:app:testReleaseUnitTest` on Windows, use WSL and follow the Linux steps.
+
+### Installing Your Build
+
+The APK is written to `app/build/outputs/apk/release/app-release.apk`. With USB debugging enabled:
 
 ```bash
-export JAVA_HOME="$PREFIX/lib/jvm/java-17-openjdk"
-export ANDROID_HOME="$HOME/android-sdk"
-gradle :app:assembleRelease :app:testReleaseUnitTest \
-  -Pandroid.aapt2FromMavenOverride="$PREFIX/bin/aapt2"
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
+
+Android does not install your build over an official APK, because the signing keys differ. Uninstall the official one first, which erases the app's curves and settings.
 
 ### Release Signing
 
@@ -95,11 +128,11 @@ keyAlias=exyvolt
 keyPassword=...
 ```
 
-When `keystore.properties` is absent, Gradle falls back to the debug signing configuration for local development.
+On Windows, write the path with forward slashes (`C:/keys/exyvolt-release.jks`). When `keystore.properties` is absent, Gradle falls back to the debug signing configuration for local development.
 
 ### Pre-Release Checks & R8 Retrace
 
-Run the repository hygiene check (add `--with-tests` to include unit tests):
+Run the repository hygiene check on Linux or WSL (add `--with-tests` to include unit tests):
 
 ```bash
 scripts/check.sh --with-tests
@@ -112,6 +145,8 @@ J=$(find ~/.gradle/caches/modules-2 -name 'builder-8.7.3.jar' | head -1)
 "$JAVA_HOME/bin/java" -cp "$J" com.android.tools.r8.retrace.Retrace \
   app/build/outputs/mapping/release/mapping.txt stacktrace.txt
 ```
+
+To build on the phone itself with Termux (ARM64), see [AGENTS.md](AGENTS.md#3-build-test--local-release-commands).
 
 ## Documentation
 
