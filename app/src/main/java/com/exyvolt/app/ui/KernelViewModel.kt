@@ -32,6 +32,7 @@ import com.exyvolt.app.core.GpuGovernorInfo
 import com.exyvolt.app.core.HardwareSpec
 import com.exyvolt.app.core.KernelRepository
 import com.exyvolt.app.core.KsuModuleStatus
+import com.exyvolt.app.core.LatestByKey
 import com.exyvolt.app.core.ModuleEngine
 import com.exyvolt.app.core.PowerBreakdown
 import com.exyvolt.app.core.PowerCoeffs
@@ -1146,7 +1147,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun disableGpuMods() = runAction {
-        withContext(NonCancellable) { ProfileSession(repo).stage(null) }
+        withContext(NonCancellable) { ProfileSession(repo).stage(null, trialRun = false) }
         syncFvmapWithKernel()
         str(R.string.core_repo_gpu_restored_stock)
     }
@@ -1572,6 +1573,12 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         if (!tryBeginHardwareOp()) return
         dnaJob?.cancel()
         dnaJob = viewModelScope.launch {
+            var restoreError: Throwable? = null
+            val onRestoreError = { e: Throwable ->
+                // Also shown when the user stopped the test.
+                restoreError = e
+                _ui.update { it.copy(error = errMsg(e, R.string.vm_dna_err)) }
+            }
             val ctx = getApplication<Application>()
             val prep = str(R.string.vm_phase_preparing)
             val svcTitle = str(R.string.notif_title_dna)
@@ -1581,7 +1588,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
                 runCatching {
                     hwMutex.withLock {
                         try {
-                            dnaEngine.run(requestedKhz = requestedKhz) { st ->
+                            dnaEngine.run(requestedKhz = requestedKhz, onRestoreError = onRestoreError) { st ->
                                 _ui.update { it.copy(dna = st) }
                                 ExyVoltTaskService.update(ctx, svcTitle, resolve(st.phaseUi), st.progress)
                             }
@@ -1595,14 +1602,15 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
                 ExyVoltTaskService.stop(ctx)
             }
             result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-            result.onSuccess {
+            result.onSuccess { rep ->
+                rep.stopNote?.let { note -> _ui.update { it.copy(message = resolve(note)) } }
                 refreshNow()
             }.onFailure { exc ->
                 val interrupted = str(R.string.vm_sweep_phase_interrupted)
                 _ui.update {
                     it.copy(
                         dna = it.dna.copy(running = false, phase = interrupted, phaseUi = CoreText.Raw(interrupted)),
-                        error = errMsg(exc, R.string.vm_dna_err)
+                        error = errMsg(restoreError ?: exc, R.string.vm_dna_err)
                     )
                 }
             }
@@ -1638,6 +1646,12 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         if (!tryBeginHardwareOp()) return
         effMapJob?.cancel()
         effMapJob = viewModelScope.launch {
+            var restoreError: Throwable? = null
+            val onRestoreError = { e: Throwable ->
+                // Also shown when the user stopped the test.
+                restoreError = e
+                _ui.update { it.copy(error = errMsg(e, R.string.vm_dna_err)) }
+            }
             val ctx = getApplication<Application>()
             val prep = str(R.string.vm_phase_preparing)
             val svcTitle = str(R.string.notif_title_effmap)
@@ -1647,7 +1661,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
                 runCatching {
                     hwMutex.withLock {
                         try {
-                            dnaEngine.runEfficiencyMap { st ->
+                            dnaEngine.runEfficiencyMap(onRestoreError = onRestoreError) { st ->
                                 _ui.update { it.copy(effMap = st) }
                                 ExyVoltTaskService.update(ctx, svcTitle, resolve(st.phaseUi).ifBlank { st.phase }, st.progress)
                             }
@@ -1660,14 +1674,15 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
                 ExyVoltTaskService.stop(ctx)
             }
             result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-            result.onSuccess {
+            result.onSuccess { rep ->
+                rep.points.firstNotNullOfOrNull { it.stopNote }?.let { note -> _ui.update { it.copy(message = resolve(note)) } }
                 refreshNow()
             }.onFailure { exc ->
                 val interrupted = str(R.string.vm_sweep_phase_interrupted)
                 _ui.update {
                     it.copy(
                         effMap = it.effMap.copy(running = false, phase = interrupted, phaseUi = CoreText.Raw(interrupted)),
-                        error = errMsg(exc, R.string.vm_dna_err)
+                        error = errMsg(restoreError ?: exc, R.string.vm_dna_err)
                     )
                 }
             }
@@ -2051,21 +2066,21 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         _ui.update { it.copy(gpuGov = gov ?: it.gpuGov, clockDomains = list ?: it.clockDomains) }
     }
 
-    /** Range requested by the System tab slider; [seq] increments on every request. */
-    private data class ClockRangeRequest(val key: String, val minKhz: Int, val maxKhz: Int, val seq: Long)
+    /** Range requested by the System tab slider. */
+    private data class ClockRangeRequest(val key: String, val minKhz: Int, val maxKhz: Int)
 
     /**
-     * Slider requests: applied in order by a single consumer, keeping only the latest unstarted request.
-     * Releasing the slider rapidly is never dropped and never queues stale writes.
+     * Slider requests, applied by a single consumer. Keeps the latest unstarted request of each domain:
+     * a GPU change never replaces a pending CPU one, and no domain queues stale writes. Main thread only.
      */
-    private val clockRangeRequests = Channel<ClockRangeRequest>(Channel.CONFLATED)
-
-    /** Latest request sequence number (main thread only, matching the consumer). */
-    private var clockRangeSeq = 0L
+    private val pendingClockRanges = LatestByKey<ClockRangeRequest>()
+    private val clockRangeSignal = Channel<Unit>(Channel.CONFLATED)
 
     init {
         viewModelScope.launch {
-            for (req in clockRangeRequests) applyClockRange(req)
+            for (signal in clockRangeSignal) {
+                while (true) applyClockRange(pendingClockRanges.next() ?: break)
+            }
         }
     }
 
@@ -2085,7 +2100,8 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         _ui.update { st ->
             st.copy(clockDomains = st.clockDomains.map { if (it.key == key) it.copy(minKhz = minKhz, maxKhz = maxKhz, requestedMaxKhz = null, capSource = null, requestedMinKhz = null) else it })
         }
-        clockRangeRequests.trySend(ClockRangeRequest(key, minKhz, maxKhz, ++clockRangeSeq))
+        pendingClockRanges.put(key, ClockRangeRequest(key, minKhz, maxKhz))
+        clockRangeSignal.trySend(Unit)
         return true
     }
 
@@ -2098,7 +2114,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
         val list = runCatching { repo.readClockDomains() }.getOrNull()
         // A newer request is already queued: it will reread at the end, and this readback would snap back.
-        val superseded = req.seq != clockRangeSeq
+        val superseded = !pendingClockRanges.isEmpty()
         _ui.update { st ->
             st.copy(
                 clockDomains = if (superseded) st.clockDomains else list ?: st.clockDomains,

@@ -538,7 +538,7 @@ internal fun EfficiencyMapBody(mapRep: EfficiencyMapReport, busy: Boolean, vm: K
             val good = pt.verdict == DnaMath.Verdict.SAVES
             val unstable = pt.verdict == DnaMath.Verdict.UNSTABLE
             val bad = unstable || pt.verdict == DnaMath.Verdict.COSTS_MORE
-            val hasData = pt.blocksUsed > 0 && pt.savingMw.isFinite() && pt.factoryPowerMw.isFinite() && pt.uvPowerMw.isFinite()
+            val hasData = pt.blocksUsed > 0 && pt.hasInterval && pt.factoryPowerMw.isFinite() && pt.uvPowerMw.isFinite()
             val savingColor = when {
                 good -> pal.accent2
                 bad -> pal.danger
@@ -550,8 +550,7 @@ internal fun EfficiencyMapBody(mapRep: EfficiencyMapReport, busy: Boolean, vm: K
                 !hasData -> stringResource(R.string.effmap_point_inconclusive, pt.blocksUsed, pt.blocksTotal)
                 else -> {
                     val delta = if (abs(pt.savingMw) < 0.5) 0.0 else -pt.savingMw
-                    val ci = if (pt.savingCiMw.isFinite()) pt.savingCiMw else 0.0
-                    "${"%+.0f".format(delta)} ± ${"%.0f".format(ci)} mW"
+                    "${"%+.0f".format(delta)} ± ${"%.0f".format(pt.savingCiMw)} mW"
                 }
             }
             val stkW = if (pt.factoryPowerMw.isFinite()) "%.2f".format(pt.factoryPowerMw / 1000.0) else "—"

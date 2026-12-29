@@ -50,6 +50,19 @@ else
 fi
 [ -n "$VNAME" ] || { echo "Could not determine versionName" >&2; exit 1; }
 
+# Only an APK signed with the release key may leave this machine (updates and testers depend on it).
+RELEASE_CERT="78057575395447557fcd2058818cef86b1722bdfb7aef193195790455ab9eb1b"
+if [ "$DO_EXPORT" -eq 1 ]; then
+  APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n1)
+  [ -n "$APKSIGNER" ] || { echo "apksigner not found: cannot check the signing certificate" >&2; exit 1; }
+  CERT=$(bash "$APKSIGNER" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+  if [ "$CERT" != "$RELEASE_CERT" ]; then
+    echo "Not signed with the release key (certificate: ${CERT:-unreadable}). Use --no-export for development builds." >&2
+    exit 1
+  fi
+  echo "==> Release certificate verified"
+fi
+
 SHA=$(sha256sum "$APK" | awk '{print $1}')
 echo "==> APK SHA-256: $SHA"
 

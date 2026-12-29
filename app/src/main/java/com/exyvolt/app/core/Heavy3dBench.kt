@@ -127,8 +127,9 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
             counters.started = true
 
             while (coroutineContext.isActive) {
+                counters.parked = false
                 if (counters.paused) {
-                    counters.inFrame = false
+                    counters.parked = true
                     Thread.sleep(5)
                     continue
                 }
@@ -137,10 +138,8 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
                 val shouldCheck = !goldenConfirmed || ((n + 1) % checkEvery == 0L)
                 val phase = if (shouldCheck) 0 else ((n % 15L) + 1L).toInt()
 
-                counters.inFrame = true
                 val drawErr = scene.drawFrame(phase)
                 if (drawErr != null) {
-                    counters.inFrame = false
                     counters.error = drawErr
                     break
                 }
@@ -149,7 +148,6 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
 
                 if (shouldCheck) {
                     val (hash, hashErr) = scene.hashFinalFrame()
-                    counters.inFrame = false
                     if (hashErr != null || hash == null) {
                         counters.error = hashErr ?: "Falha hash 3D"
                         break
@@ -166,17 +164,15 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
                         }
                         hash != golden -> counters.divergences.incrementAndGet()
                     }
-                } else {
-                    counters.inFrame = false
                 }
             }
         } catch (exc: Throwable) {
             if (exc is CancellationException) throw exc
             counters.error = exc.message ?: "Erro GLES na carga 3D pesada"
         } finally {
-            counters.inFrame = false
             runCatching { scene?.close() }
             runCatching { session?.close() }
+            counters.parked = true
         }
     }
 

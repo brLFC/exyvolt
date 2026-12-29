@@ -79,6 +79,11 @@ All chip-specific paths, cluster topologies, GPU frequencies, current units, and
 - Never add kernel static/leakage terms: in Exynos Profiler units, leakage grossly inflates totals (~15 W+ on Prime alone) while battery calibration proved actual incremental leakage fits ~0.
 - GPU power per active millisecond varies ~18x across workloads (0.22x light 3D to 3.93x heavy fragment shader). Therefore, calibration measures **CPU clusters only** (old saved `G3D` factors are dropped on decode), and `SocAttribution` reconciles heavy GPU/CPU loads directly against battery discharge minus the learned idle baseline (`power_base_mw`).
 
+### Trial Voltages (`core/ProfileSession.kt`, `core/TrialWatchdog.kt`)
+- Any curve applied behind the 15-second dialog must go through `ProfileSession`, which arms `TrialWatchdog` first. The detached root process returns CPU and GPU to stock after 45 s unless `disarmTrial()` runs. Only changes that go to stock without a dialog may skip it (`trialRun = false`).
+- The watchdog moves itself to the root cgroup because Android kills and freezes an app by cgroup, including its `su` children.
+- Before changing voltage or clocks during a render load, wait for `RenderLoadCounters.parked`; setting `paused` alone does not mean the GPU is idle.
+
 ### Clocks, SIOP & Shell Pitfalls
 - **Async `cpufreq` writes**: Writing `scaling_min/max_freq` schedules work asynchronously; reading immediately via shell `read` often returns the stale value. Always wait/verify after changing CPU limits.
 - **Effective ceiling (`core/ClockRequests.kt`)**: Kernel `scaling_max_freq` / `devfreq max_freq` report `min(user_request, thermal/QoS)`. User requests persist per boot in `filesDir/clock_requests.txt` (keyed by hashed `boot_id`) and cooling devices `thermal-cpufreq-N` / `thermal-gpufreq-0` attribute thermal caps.

@@ -56,8 +56,13 @@ data class SiliconDnaReport(
     val source: DnaMath.Source,
     val exportedPath: String? = null,
     /** Full per-block A-B-B-A diagnostic log for `.txt` sharing and accuracy verification. */
-    val analysisLog: String = ""
+    val analysisLog: String = "",
+    /** Why the run ended before all blocks (render pause or cooldown not confirmed); null if complete. */
+    val stopNote: CoreText? = null
 ) {
+    /** A single valid block gives a mean but no interval: such a figure is not shown as measured. */
+    val hasInterval: Boolean get() = savingMw.isFinite() && savingCiMw.isFinite()
+
     /** Saving as a percentage of total device power during the workload. */
     val savingPctDevice: Double get() = if (factoryPowerMw > 0) savingMw / factoryPowerMw * 100.0 else Double.NaN
 
@@ -150,6 +155,7 @@ class SiliconDnaEngine(
     suspend fun run(
         requestedKhz: Int? = null,
         blocksOverride: Int = BLOCKS,
+        onRestoreError: (Throwable) -> Unit = {},
         onState: (SiliconDnaState) -> Unit
     ): SiliconDnaReport = withContext(Dispatchers.IO) {
         val blockCount = blocksOverride.coerceIn(DnaMath.MIN_BLOCKS, BLOCKS)
@@ -209,6 +215,7 @@ class SiliconDnaEngine(
                 if (batPct < LOW_BATTERY_WARN_PCT) " (advisory: <$LOW_BATTERY_WARN_PCT% may trip hardware SMPL_WARN brownout dips at peak clocks)" else ""
         }
 
+        var primary: Throwable? = null
         try {
             coroutineScope {
                 val render = launch(Dispatchers.Default) { heavyBench.runLoad(counters) }
@@ -248,7 +255,7 @@ class SiliconDnaEngine(
                     // Verify on the PMIC that GPU rail voltage actually changes between modes.
                     progress("Conferindo a tensão no PMIC...", 0.15f, CoreText.Res(CoreTextKey.DNA_PHASE_PMIC))
                     val railFactory = repo.readGpuRailMv()
-                    pauseRender(counters)
+                    if (!pauseRender(counters)) coreError(CoreTextKey.DNA_STOP_PAUSE, "Render pause not confirmed.")
                     repo.setTestCurve(uv = true, spec = curve.spec, lockKhz = lockKhz, viaKhz = viaKhz)
                     counters.paused = false
                     delay(350L)
@@ -264,7 +271,8 @@ class SiliconDnaEngine(
                     var uvChecked = 0L
                     var uvErrors = 0L
                     var uvGuardFaults = 0L
-                    order.forEachIndexed { i, uv ->
+                    var stopNote: CoreText? = null
+                    for ((i, uv) in order.withIndex()) {
                         val block = i / 4 + 1
                         val slot = when (i % 4) { 0 -> "A1"; 1 -> "B1"; 2 -> "B2"; else -> "A2" }
                         val p = 0.18f + 0.80f * i / order.size
@@ -277,7 +285,10 @@ class SiliconDnaEngine(
                         )
                         // Pause in-flight heavy 3D frames across the te_curve + DVFS transition so
                         // live fvmap writes and clock hops never hit an 8 W shader mid-frame.
-                        pauseRender(counters)
+                        if (!pauseRender(counters)) {
+                            stopNote = CoreText.Res(CoreTextKey.DNA_STOP_PAUSE)
+                            break
+                        }
                         repo.setTestCurve(uv = uv, spec = curve.spec, lockKhz = lockKhz, viaKhz = viaKhz)
                         counters.paused = false
                         delay(SETTLE_MS)
@@ -307,9 +318,9 @@ class SiliconDnaEngine(
                                 // If te_gguard restored stock fvmap in RAM, unload te_curve so the next UV
                                 // segment reloads fresh UV instead of measuring stock as UV.
                                 if (delta.fvmapRestoredByGuard) {
-                                    pauseRender(counters)
+                                    if (!pauseRender(counters)) stopNote = CoreText.Res(CoreTextKey.DNA_STOP_PAUSE)
                                     shell.exec("lsmod | grep -q '^te_curve ' && rmmod te_curve 2>/dev/null || true")
-                                    counters.paused = false
+                                    if (stopNote == null) counters.paused = false
                                 }
                             }
                         } else {
@@ -333,6 +344,7 @@ class SiliconDnaEngine(
                             "T=${seg.tempStartC?.let { fmt1(it) } ?: "?"}->${seg.tempEndC?.let { fmt1(it) } ?: "?"}C" +
                             (if (divDelta > 0) " div=$divDelta" else "") +
                             (if (faultTag.isNotBlank()) " fault=($faultTag)" else "")
+                        if (stopNote != null) break
                         if (i % 4 == 3) {
                             FuelGaugeProbe.batteryProblemUi(shell, forDna = true)?.let { ui ->
                                 coreError(ui, "Battery check failed during Silicon DNA.")
@@ -347,7 +359,7 @@ class SiliconDnaEngine(
                                 val overTemp = g3dTemp != null && g3dTemp >= THERMAL_GUARD_PAUSE_C
                                 if (blockHadDrift || clkSnap.isThermallyThrottled() || clkSnap.isMaxCapped(lockKhz) || overTemp) {
                                     logLines += "  -> cooldown before B${block + 1} (drift=$blockHadDrift cool=${clkSnap.thermalCoolingState} max=${clkSnap.maxKhz} T=${g3dTemp?.let { fmt1(it) } ?: "?"}C)"
-                                    coolDownBetweenBlocks(
+                                    stopNote = coolDownBetweenBlocks(
                                         counters = counters,
                                         lockKhz = lockKhz,
                                         viaKhz = viaKhz,
@@ -361,9 +373,14 @@ class SiliconDnaEngine(
                                             )
                                         }
                                     )
+                                    if (stopNote != null) break
                                 }
                             }
                         }
+                    }
+                    stopNote?.let {
+                        logLines += "stopped early after ${segments.size}/${order.size} segments: ${(it as? CoreText.Res)?.key}"
+                        if (segments.size < 4) coreError(it, "Silicon DNA stopped before the first complete block.")
                     }
 
                     markFpsOutliers(segments)
@@ -429,8 +446,8 @@ class SiliconDnaEngine(
                         uvMv = uvMv,
                         railFactoryMv = railFactory,
                         railUvMv = railUv,
-                        savingMw = stats.mean.takeIf { !it.isNaN() } ?: 0.0,
-                        savingCiMw = stats.ci95.takeIf { !it.isNaN() } ?: 0.0,
+                        savingMw = stats.mean,
+                        savingCiMw = stats.ci95,
                         factoryPowerMw = factorySegs.mapNotNull { it.powerMw }.averageOrNaN(),
                         uvPowerMw = uvSegs.mapNotNull { it.powerMw }.averageOrNaN(),
                         idlePowerMw = idlePower,
@@ -449,7 +466,8 @@ class SiliconDnaEngine(
                         gpuTempMinC = allTemps.minOrNull(),
                         gpuTempPeakC = allTemps.maxOrNull(),
                         source = validSegs.firstNotNullOfOrNull { it.source } ?: DnaMath.Source.SAMPLED,
-                        analysisLog = logLines.joinToString("\n")
+                        analysisLog = logLines.joinToString("\n"),
+                        stopNote = stopNote
                     )
                     onState(
                         SiliconDnaState(
@@ -465,9 +483,18 @@ class SiliconDnaEngine(
                     render.cancel()
                 }
             }
+        } catch (t: Throwable) {
+            primary = t
+            throw t
         } finally {
-            // Restore prior GPU state (curve, guard, clock bounds) even on cancellation.
-            withContext(NonCancellable) { runCatching { repo.restoreGpuAfterTest(snap) } }
+            // Restore prior GPU state (curve, guard, clock bounds) even on cancellation. A failure is
+            // always reported, and never replaces the error that ended the test.
+            withContext(NonCancellable) {
+                runCatching { repo.restoreGpuAfterTest(snap) }.onFailure {
+                    onRestoreError(it)
+                    if (primary == null) throw it
+                }
+            }
         }
     }
 
@@ -533,18 +560,20 @@ class SiliconDnaEngine(
         coreError(CoreTextKey.DNA_ERR_3D_START, "A carga 3D não iniciou.")
     }
 
-    /** Pauses the heavy 3D loop and waits for any in-flight GPU frame to finish cleanly. */
-    private suspend fun pauseRender(counters: GpuBenchEngine.RenderLoadCounters) {
+    /** Pauses the heavy 3D loop; true once the render thread confirms no GPU frame is in flight. */
+    private suspend fun pauseRender(counters: GpuBenchEngine.RenderLoadCounters): Boolean {
         counters.paused = true
-        repeat(100) {
-            if (!counters.inFrame) return
+        repeat(300) {
+            if (counters.parked) return true
             delay(10L)
         }
+        return counters.parked
     }
 
     /**
      * Bounded thermal recovery strictly between A-B-B-A blocks: pauses the heavy 3D workload and
      * releases `min_freq` so the GPU drops to idle and clears TMU throttling before the next block.
+     * Returns null once recovered; otherwise why the test must stop, with the workload still paused.
      */
     private suspend fun coolDownBetweenBlocks(
         counters: GpuBenchEngine.RenderLoadCounters,
@@ -552,29 +581,27 @@ class SiliconDnaEngine(
         viaKhz: Int,
         clockSnapScript: String,
         onCooling: () -> Unit
-    ) {
+    ): CoreText? {
         onCooling()
-        pauseRender(counters)
+        if (!pauseRender(counters)) return CoreText.Res(CoreTextKey.DNA_STOP_PAUSE)
         val df = HardwareSpec.GPU_DEVFREQ_DIR
-        try {
-            shell.exec("echo 0 > $df/min_freq")
-            val deadline = System.nanoTime() + MAX_COOLDOWN_MS * 1_000_000L
-            var elapsedMs = 0L
-            while (System.nanoTime() < deadline) {
-                delay(1_000L)
-                elapsedMs += 1_000L
-                val snap = SweepGuards.parseClockSnapshot(shell.exec(clockSnapScript).stdout)
-                val tempOk = snap.tempC == null || snap.tempC <= THERMAL_GUARD_RESUME_C
-                if (elapsedMs >= MIN_COOLDOWN_MS && tempOk && !snap.isThermallyThrottled() && !snap.isMaxCapped(lockKhz)) {
-                    break
-                }
-            }
-        } finally {
-            repo.lockGpuForTest(lockKhz, viaKhz)
-            counters.paused = false
+        shell.exec("echo 0 > $df/min_freq")
+        val deadline = System.nanoTime() + MAX_COOLDOWN_MS * 1_000_000L
+        var elapsedMs = 0L
+        var recovered = false
+        while (!recovered && System.nanoTime() < deadline) {
+            delay(1_000L)
+            elapsedMs += 1_000L
+            val snap = SweepGuards.parseClockSnapshot(shell.exec(clockSnapScript).stdout)
+            val tempOk = snap.tempC == null || snap.tempC <= THERMAL_GUARD_RESUME_C
+            recovered = elapsedMs >= MIN_COOLDOWN_MS && tempOk && !snap.isThermallyThrottled() && !snap.isMaxCapped(lockKhz)
         }
+        if (!recovered) return CoreText.Res(CoreTextKey.DNA_STOP_HOT)
+        repo.lockGpuForTest(lockKhz, viaKhz)
+        counters.paused = false
         // Let the heavy 3D pipeline settle back into steady-state load before sampling the next block.
         delay(1_500L)
+        return null
     }
 
     /** Counter scale verified against driver current during warmup; null falls back to sampled current. */
@@ -745,6 +772,7 @@ class SiliconDnaEngine(
      * High) sequentially using 4x A-B-B-A blocks each, yielding a curve-wide mW-saved & ΔT profile.
      */
     suspend fun runEfficiencyMap(
+        onRestoreError: (Throwable) -> Unit = {},
         onState: (EfficiencyMapState) -> Unit
     ): EfficiencyMapReport = withContext(Dispatchers.IO) {
         FuelGaugeProbe.batteryProblemUi(shell, forDna = true)?.let { ui ->
@@ -767,7 +795,7 @@ class SiliconDnaEngine(
             appendLine("clocks=${targets.joinToString(", ") { "${it.mhz}MHz" }} blocks_each=$EFF_MAP_BLOCKS")
         }
 
-        targets.forEachIndexed { idx, opt ->
+        for ((idx, opt) in targets.withIndex()) {
             if (idx > 0) {
                 coolDownBetweenMapClocks(
                     nextMhz = opt.mhz,
@@ -776,7 +804,7 @@ class SiliconDnaEngine(
                     onState = onState
                 )
             }
-            val rep = run(requestedKhz = opt.khz, blocksOverride = EFF_MAP_BLOCKS) { st ->
+            val rep = run(requestedKhz = opt.khz, blocksOverride = EFF_MAP_BLOCKS, onRestoreError = onRestoreError) { st ->
                 val overall = (idx + st.progress.coerceIn(0f, 1f)) / targets.size
                 onState(
                     EfficiencyMapState(
@@ -796,6 +824,8 @@ class SiliconDnaEngine(
             reports += rep
             combinedLog.appendLine()
             combinedLog.appendLine(rep.analysisLog)
+            // A run that could not pause or cool the GPU must not be followed by another clock.
+            if (rep.stopNote != null) break
         }
 
         val mapReport = EfficiencyMapReport(points = reports.toList(), analysisLog = combinedLog.toString().trim())
@@ -872,14 +902,13 @@ class SiliconDnaEngine(
                 .maxOfOrNull { abs(it.savingMw) }?.coerceAtLeast(200.0) ?: 500.0
             var y = 320f
             report.points.forEach { pt ->
-                val hasData = pt.blocksUsed > 0 && pt.savingMw.isFinite() && pt.factoryPowerMw.isFinite()
+                val hasData = pt.blocksUsed > 0 && pt.hasInterval && pt.factoryPowerMw.isFinite()
                 val headRight = when {
                     pt.verdict == DnaMath.Verdict.UNSTABLE -> unstableText
                     !hasData -> "$inconclusiveText (${pt.blocksUsed}/${pt.blocksTotal})"
                     else -> {
                         val delta = if (abs(pt.savingMw) < 0.5) 0.0 else -pt.savingMw
-                        val ci = if (pt.savingCiMw.isFinite()) pt.savingCiMw else 0.0
-                        "${"%+.0f".format(delta)} ± ${"%.0f".format(ci)} mW"
+                        "${"%+.0f".format(delta)} ± ${"%.0f".format(pt.savingCiMw)} mW"
                     }
                 }
                 val head = "${pt.lockMhz} MHz   $headRight"
@@ -930,7 +959,7 @@ class SiliconDnaEngine(
         const val IDLE_US = 5_000_000L
         const val WARMUP_US = 12_000_000L
         const val MIN_COOLDOWN_MS = 3_000L
-        const val MAX_COOLDOWN_MS = 30_000L
+        const val MAX_COOLDOWN_MS = 60_000L
         const val THERMAL_GUARD_PAUSE_C = 88.0
         const val THERMAL_GUARD_RESUME_C = 68.0
         const val MAP_COOLDOWN_MIN_MS = 5_000L

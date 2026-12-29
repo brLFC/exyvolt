@@ -18,6 +18,8 @@ internal class KsuBootRepository(
             """
             [ -d $m ] && echo "EXISTS=1" || echo "EXISTS=0"
             v=0; read -r v 2>/dev/null < $m/falhas; echo "FALHAS=${'$'}v"
+            echo "FALHAS_T=$(stat -c %Y $m/falhas 2>/dev/null)"
+            while read -r k v _; do [ "${'$'}k" = btime ] && { echo "BTIME=${'$'}v"; break; }; done < /proc/stat
             if [ -e $m/disable ] || [ -e $m/remove ]; then echo "DISABLED=1"; else echo "DISABLED=0"; fi
             u=0; read -r u _ 2>/dev/null < /proc/uptime; echo "UPTIME=${'$'}{u%.*}"
             v=; read -r v 2>/dev/null < $m/kernel.txt; echo "KERNEL=${'$'}v"
@@ -39,11 +41,12 @@ internal class KsuBootRepository(
         val moduleKernel = kv["KERNEL"]?.ifBlank { null }
         val failures = kv["FALHAS"]?.toIntOrNull() ?: 0
         val uptime = kv["UPTIME"]?.toLongOrNull() ?: Long.MAX_VALUE
+        val stabilizing = isStabilizing(failures, uptime, kv["FALHAS_T"]?.toLongOrNull(), kv["BTIME"]?.toLongOrNull())
         return KsuModuleStatus(
             installed = true,
             failures = failures,
-            stabilizing = failures >= 1 && uptime <= 720,
-            bootBlocked = failures >= 1 && uptime > 720,
+            stabilizing = stabilizing,
+            bootBlocked = failures >= 1 && !stabilizing,
             logTail = log,
             enabled = kv["DISABLED"] != "1",
             moduleKernel = moduleKernel,
@@ -100,17 +103,14 @@ internal class KsuBootRepository(
 
         val curvaLigarSh = BootScript.curvaLigar(mod, ChipProfiles.current)
 
-        fun safeCopy(src: String, dst: String): String {
-            val qs = RootShell.shellQuote(src)
-            val qd = RootShell.shellQuote(dst)
-            return "([ $qs = $qd ] || cp $qs $qd)"
-        }
-
+        // Build and check the whole module aside; the installed one stays untouched until then.
+        val stage = "$mod/.staging"
+        val copies = listOf(koCurve to "te_curve.ko", koGuard to "te_gguard.ko", "$dataDir/curva.txt" to "curva.txt")
         val setup = shell.exec(
-            "mkdir -p $mod && " +
-                "${safeCopy(koCurve, "$mod/te_curve.ko")} && " +
-                "${safeCopy(koGuard, "$mod/te_gguard.ko")} && " +
-                safeCopy("$dataDir/curva.txt", "$mod/curva.txt")
+            "rm -rf $stage && mkdir -p $stage && " + copies.joinToString(" && ") { (src, name) ->
+                val q = RootShell.shellQuote(src)
+                "[ -s $q ] && cp $q $stage/$name && cmp -s $q $stage/$name"
+            }
         )
         coreRequire(
             setup.isSuccess,
@@ -123,18 +123,22 @@ internal class KsuBootRepository(
             "service.sh" to serviceSh,
             "action.sh" to actionSh,
             "curva_ligar.sh" to curvaLigarSh,
-            "kernel.txt" to moduleEngine.currentKernelRelease(),
-            "falhas" to "0"
+            "kernel.txt" to moduleEngine.currentKernelRelease()
         )
         for ((name, content) in files) {
-            val res = shell.writeFile("$mod/$name", content)
+            val res = shell.writeFile("$stage/$name", content)
             coreRequire(
                 res.isSuccess,
                 uiText = { CoreText.Res(CoreTextKey.REPO_KSU_WRITE_FAILED, name, res.stderrText) },
                 debugMessage = { "Falha ao gravar $name do módulo KSU: ${res.stderr}" }
             )
         }
-        shell.exec("chmod 755 $mod/*.sh")
+        val swap = shell.exec(swapScript(mod, stage, copies.map { it.second } + files.map { it.first }))
+        coreRequire(
+            swap.isSuccess,
+            uiText = { CoreText.Res(CoreTextKey.REPO_KSU_COPY_FAILED, swap.stderrText) },
+            debugMessage = { "KSU module swap failed: ${swap.stderr}" }
+        )
         return CoreText.Res(CoreTextKey.REPO_KSU_INSTALLED, mod)
     }
 
@@ -146,5 +150,27 @@ internal class KsuBootRepository(
             debugMessage = { "Falha ao zerar contador: ${res.stderr}" }
         )
         return CoreText.Res(CoreTextKey.REPO_KSU_FAILS_RESET)
+    }
+
+    companion object {
+        /**
+         * With one failure recorded: true if this boot recorded it (curve applied, 10 minutes still
+         * running), false if it comes from an earlier boot, in which case this boot skipped the curve.
+         */
+        fun isStabilizing(failures: Int, uptimeS: Long, recordedAt: Long?, bootedAt: Long?): Boolean =
+            failures >= 1 && uptimeS <= 720 && recordedAt != null && bootedAt != null && recordedAt > bootedAt
+
+        /**
+         * Moves a checked [stage] over [mod]. The failure counter is raised first, so if the phone
+         * restarts halfway, boot skips the curve instead of running mixed versions.
+         */
+        fun swapScript(mod: String, stage: String, names: List<String>): String {
+            val scripts = names.filter { it.endsWith(".sh") }.joinToString(" ") { "$stage/$it" }
+            return "( for f in $scripts; do sh -n \$f || exit 1; done; " +
+                "chmod 644 $stage/* && chmod 755 $scripts && sync && " +
+                "echo 1 > $mod/falhas && sync || exit 1; " +
+                names.joinToString(" ") { "mv -f $stage/$it $mod/$it || exit 1;" } +
+                " sync; rm -rf $stage; echo 0 > $mod/falhas && sync )"
+        }
     }
 }

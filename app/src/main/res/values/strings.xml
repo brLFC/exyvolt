@@ -798,6 +798,9 @@
     <string name="core_dna_err_clock_unavailable">Selected clock (%1$d MHz) is not lowered by the saved curve or is unavailable.</string>
     <string name="core_dna_err_no_neighbor">No neighboring clock level to trigger GPU voltage transition.</string>
     <string name="core_dna_err_3d_stopped">3D workload stopped: %1$s</string>
+    <string name="core_dna_err_restore">The previous GPU curve was not restored after the test. The GPU is at stock voltage.</string>
+    <string name="core_dna_stop_pause">The test stopped early because the 3D workload did not pause in time.</string>
+    <string name="core_dna_stop_hot">The test stopped early because the GPU did not cool down in time. Let the phone cool and try again.</string>
     <string name="core_dna_err_3d_start_reason">3D workload failed to start: %1$s</string>
     <string name="core_dna_err_3d_start">3D workload failed to start.</string>
     <string name="core_dna_err_bat_read">Battery read failed: %1$s</string>
@@ -930,6 +933,7 @@
     <string name="core_profile_table_invalid">The profile does not match the current tables, or the applied voltages could not be verified.</string>
     <string name="core_profile_unlock">This profile exceeds the usual CPU limit. Review the warning in Profiles.</string>
     <string name="core_profile_restore">Some previous settings could not be restored. Check clocks, governors and SIOP.</string>
+    <string name="core_profile_watchdog">The automatic undo could not be started, so no voltage was changed. Try again.</string>
     <string name="profiles_restored">Previous CPU and GPU curves restored.</string>
     <string name="profiles_cpu_legacy">This older profile keeps the current CPU voltages.</string>
     <string name="profiles_cpu_row">%1$s · %2$d of %3$d points adjusted</string>

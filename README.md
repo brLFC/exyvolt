@@ -25,10 +25,10 @@ ExyVolt bundles GKI kernel modules scoped to specific Exynos SoCs and Android GK
   - Multi-layer precision guards verify per-clock active residency (`gpu_clock_stats` / `time_in_state`), TMU cooling and SIOP caps, live `fvmap` SRAM integrity, `te_gguard` triggers, read-only `gpu_info` hardware fault counters, incremental `dmesg` `sgpu` faults, `GLES32.glGetGraphicsResetStatus()`, a dynamic per-chip GPU Vmin floor (`max(450 mV, bottomStockUv - 31.25 mV)`), and temporary userspace `/sys/kernel/gpu/gpu_max_clock` HyPer isolation (keeping kernel TMU, AFM, and PMIC `SMPL_WARN` fully active).
   - No hardcoded preset curves: every curve is measured on the target device and fingerprinted to its stock `fvmap` table.
   - `GuardTimeline` attributes delayed `sgpu` job-timeout hangs to the responsible step; `SweepCrash` detects reboots or process kills mid-sweep, collects reboot diagnostics (`reset_reason`, `boot_reset`, `last_kmsg`), and records per-clock caps for subsequent runs.
-  - Every live voltage change requires **15-second confirmation** (auto-reverts on timeout) and automatically arms `te_gguard`, a kprobe guard that restores stock GPU voltages *before* `amdgpu_device_gpu_recover` executes.
+  - Every new curve requires **15-second confirmation**. On timeout the previous curve returns; if Android kills the app first, a separate root process returns CPU and GPU to stock voltage within 45 seconds. GPU curves also arm `te_gguard`, a kprobe guard that restores stock GPU voltages *before* `amdgpu_device_gpu_recover` executes.
   - **Quick Phase 2 Re-Validation (~60 s)**: Re-verify a saved `curva.txt` through the full `Heavy3dBench` + `SweepGuards` 3D pipeline (with automatic +5 recovery bumps) without repeating Phase 1.
   - **Profiles**. Profiles capture active voltage points for each CPU cluster and the GPU, known clock requests, supported CPU governors, the `sgpu` sub-governor and SIOP state per SoC. Confirm both curves within 15 seconds to apply the other settings. Legacy profiles preserve live CPU voltages. Save again to include them. Import, export and `curva.txt` remain GPU-only.
-  - Optional KernelSU / Magisk boot module with **10-minute anti-bootloop protection** (a failed boot within the stabilization window blocks future boots until reset; manual CPU UV is never applied at boot).
+  - Optional KernelSU / Magisk boot module with **10-minute stability check** (if the phone restarts within 10 minutes of applying the curve, the next boots skip it until you reset the counter; Android still starts normally, and manual CPU UV is never applied at boot).
 - **Silicon DNA & Multi-Clock Efficiency Map**:
   - Measures real-world power savings of the Sweep-measured curve at any user-selected undervolted GPU clock (including interpolated clocks on Exynos 2400/1580, or automatic proportional safe-band pick) using a tier-scaled pure-rasterization Deferred PBR + soft shadows + dynamic clustered lights + compute + bloom workload (`1152p`/24 lights on Xclipse 960/940 tuned to 3DMark Wild Life Extreme's ~12–13 W envelope; `1080p`/20 lights on Xclipse 540/530), 8 A-B-B-A interleaved blocks with transition-edge coulomb integration, symmetric external-burst rejection, per-segment CPU load tracking, between-block thermal recovery (including an 88 °C software thermal guard), paired Stock-vs-UV GPU die temperature, a 95% Student-t confidence interval, and shareable `.png` card + per-block `.txt` log.
   - **Efficiency Map**: Automatically measures up to 3 well-spaced clocks in **High → Mid → Low** order (testing the peak clock first while cold, with adaptive ≤52 °C cooldowns between clocks, 4 A-B-B-A blocks each) and shares a 1080×1350 bar-chart PNG card + combined `.txt` log.
@@ -67,7 +67,7 @@ ExyVolt loads four small GPL-2.0 kernel modules (`te_asv`, `te_curve`, `te_gguar
 
 - JDK 17 (`JAVA_HOME`)
 - Android SDK (`ANDROID_HOME`, `compileSdk 35`)
-- Gradle 8.x
+- Gradle 9.9 or newer (CI uses 9.9.3; the repository has no wrapper)
 
 ### Release Build & Unit Tests
 

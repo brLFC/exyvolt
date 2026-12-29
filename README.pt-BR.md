@@ -25,10 +25,10 @@ O ExyVolt empacota módulos de kernel GKI específicos por SoC Exynos e ramo KMI
   - Guardas multicamada verificam residência real por clock (`gpu_clock_stats` / `time_in_state`), teto térmico TMU e SIOP, integridade da `fvmap` ao vivo em SRAM, disparos do `te_gguard`, contadores somente leitura `gpu_info`, falhas `sgpu` incrementais no `dmesg`, `GLES32.glGetGraphicsResetStatus()`, piso dinâmico de Vmin por chip (`max(450 mV, bottomStockUv - 31,25 mV)`) e isolamento temporário de `/sys/kernel/gpu/gpu_max_clock` contra o HyPer/SDHMS (mantendo 100% das proteções de hardware TMU, AFM e `SMPL_WARN` ativas).
   - Sem curvas prontas embutidas: toda curva é medida no próprio aparelho e vinculada por impressão digital à tabela `fvmap` de fábrica.
   - `GuardTimeline` atribui travamentos atrasados do timeout da `sgpu` ao passo correto; `SweepCrash` detecta reinícios ou encerramentos no meio da varredura, coleta diagnósticos pós-boot (`reset_reason`, `boot_reset`, `last_kmsg`) e grava limites por clock para as próximas execuções.
-  - Toda aplicação de tensão exige **confirmação em 15 segundos** (com reversão automática) e arma o `te_gguard`, uma guarda via kprobe que restaura a tensão de fábrica da GPU *antes* de `amdgpu_device_gpu_recover` rodar.
+  - Toda curva nova exige **confirmação em 15 segundos**. Se o tempo acabar, a curva anterior volta; se o Android encerrar o app antes disso, um processo root separado devolve CPU e GPU à tensão de fábrica em até 45 segundos. Curvas da GPU também armam o `te_gguard`, uma guarda via kprobe que restaura a tensão de fábrica da GPU *antes* de `amdgpu_device_gpu_recover` rodar.
   - **Revalidação Rápida da Fase 2 (~60 s)**: revalida uma `curva.txt` já salva usando o pipeline 3D completo (`Heavy3dBench` + `SweepGuards`, com até +5 passos de recuperação) sem repetir a Fase 1.
   - **Perfis**. Cada perfil salva as tensões ativas de cada cluster da CPU e da GPU, os limites de clock conhecidos, os governadores compatíveis da CPU, o subgovernador `sgpu` e o estado do SIOP por SoC. Confirme as curvas em até 15 segundos para aplicar os demais ajustes. Perfis antigos preservam as tensões atuais da CPU. Salve novamente para incluí-las. A importação, a exportação e o arquivo `curva.txt` continuam exclusivos da GPU.
-  - Módulo opcional de boot para KernelSU / Magisk com **proteção anti-bootloop de 10 minutos** (uma falha de boot dentro da janela bloqueia os próximos boots até ser zerada; undervolt manual de CPU nunca é aplicado no boot).
+  - Módulo opcional de boot para KernelSU / Magisk com **verificação de estabilidade de 10 minutos** (se o aparelho reiniciar até 10 minutos depois de aplicar a curva, os próximos boots pulam a curva até você zerar o contador; o Android inicia normalmente, e o undervolt manual de CPU nunca é aplicado no boot).
 - **Silicon DNA e Mapa de Eficiência Multi-Clock**:
   - Mede a economia real da curva gerada pelo Sweep no clock escolhido pelo usuário (incluindo clocks interpolados nos Exynos 2400/1580, ou escolha automática proporcional à faixa segura) usando carga 3D de rasterização pura adaptada por tier (Deferred PBR, sombras suaves, luzes dinâmicas clusterizadas, Compute e Bloom — `1152p`/24 luzes nas Xclipse 960/940 calibradas no envelope ~12–13 W do 3DMark Wild Life Extreme; `1080p`/20 luzes nas Xclipse 540/530), 8 blocos alternados A-B-B-A com integração por bordas do fuel gauge, filtro simétrico de surtos externos, telemetria de CPU por segmento, resfriamento automático entre blocos (com guarda térmica de software em 88 °C), temperatura pareada Fábrica → Curva, intervalo de confiança de 95% (t de Student) e compartilhamento da ficha `.png` + log `.txt` por bloco.
   - **Mapa de Eficiência**: mede automaticamente até 3 clocks bem espaçados em ordem **Alto → Médio → Baixo** (testando o clock máximo primeiro com o chassi frio, com resfriamento adaptativo até ≤52 °C entre clocks, 4 blocos A-B-B-A cada) e compartilha um cartão PNG 1080×1350 com gráfico de barras + log `.txt` consolidado.
@@ -67,7 +67,7 @@ O ExyVolt utiliza quatro pequenos módulos de kernel GPL-2.0 (`te_asv`, `te_curv
 
 - JDK 17 (`JAVA_HOME`)
 - Android SDK (`ANDROID_HOME`, `compileSdk 35`)
-- Gradle 8.x
+- Gradle 9.9 ou mais novo (o CI usa o 9.9.3; o repositório não tem wrapper)
 
 ### Build de Release e Testes Unitários
 

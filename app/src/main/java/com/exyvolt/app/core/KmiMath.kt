@@ -34,7 +34,13 @@ data class KernelKmi(
     fun sameKmi(other: KernelKmi): Boolean =
         major == other.major && minor == other.minor &&
             androidRelease == other.androidRelease && generation == other.generation &&
-            (pageSize == null || other.pageSize == null || pageSize == other.pageSize)
+            pagesMatch(other)
+
+    /**
+     * android14-6.1 release strings have no page suffix, and those bundles are 4k. For the running
+     * kernel, [KmiMath.running] always fills in the real size, so nothing unknown passes as a match.
+     */
+    fun pagesMatch(other: KernelKmi): Boolean = (pageSize ?: "4k") == (other.pageSize ?: "4k")
 }
 
 /** Known Exynos chips by SoC model (ro.soc.model): flagships and chips with bundled module sets. */
@@ -78,6 +84,13 @@ object KmiMath {
         )
     }
 
+    /** KMI of the running kernel with the page size it reports ([pageBytes]); null if either is unreadable. */
+    fun running(release: String?, pageBytes: Long): KernelKmi? {
+        if (pageBytes < 4096 || pageBytes % 1024 != 0L) return null
+        val actual = "${pageBytes / 1024}k"
+        return parse(release)?.takeIf { it.pageSize == null || it.pageSize == actual }?.copy(pageSize = actual)
+    }
+
     /**
      * Portion of vermagic actually compared by the kernel for CRC-versioned modules (same_magic()
      * skips the release string): "SMP preempt mod_unload modversions aarch64". Differing flags mean
@@ -112,8 +125,8 @@ object KmiMath {
                 problems += "ramo GKI ${running.branch} e módulo de ${built.branch}"
             built.generation != running.generation ->
                 problems += "geração KMI ${running.generation ?: "?"} no kernel e ${built.generation ?: "?"} no módulo"
-            built.pageSize != null && running.pageSize != null && built.pageSize != running.pageSize ->
-                problems += "kernel com páginas de ${running.pageSize} e módulo de ${built.pageSize}"
+            !built.pagesMatch(running) ->
+                problems += "kernel com páginas de ${running.pageSize ?: "4k"} e módulo de ${built.pageSize ?: "4k"}"
         }
         if (referenceVermagic != null) {
             val ref = vermagicFlags(referenceVermagic)
@@ -146,8 +159,8 @@ object KmiMath {
                 problems += CoreText.Res(CoreTextKey.KMI_ABI_BRANCH_MISMATCH, running.branch, built.branch)
             built.generation != running.generation ->
                 problems += CoreText.Res(CoreTextKey.KMI_ABI_GEN_MISMATCH, running.generation?.toString() ?: "?", built.generation?.toString() ?: "?")
-            built.pageSize != null && running.pageSize != null && built.pageSize != running.pageSize ->
-                problems += CoreText.Res(CoreTextKey.KMI_ABI_PAGESIZE_MISMATCH, running.pageSize, built.pageSize)
+            !built.pagesMatch(running) ->
+                problems += CoreText.Res(CoreTextKey.KMI_ABI_PAGESIZE_MISMATCH, running.pageSize ?: "4k", built.pageSize ?: "4k")
         }
         if (referenceVermagic != null) {
             val ref = vermagicFlags(referenceVermagic)

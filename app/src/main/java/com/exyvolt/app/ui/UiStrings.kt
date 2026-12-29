@@ -298,6 +298,7 @@ internal fun CoreTextKey.stringRes(): Int = when (this) {
     CoreTextKey.PROFILE_TABLE_INVALID -> R.string.core_profile_table_invalid
     CoreTextKey.PROFILE_UNLOCK -> R.string.core_profile_unlock
     CoreTextKey.PROFILE_RESTORE -> R.string.core_profile_restore
+    CoreTextKey.PROFILE_WATCHDOG -> R.string.core_profile_watchdog
     CoreTextKey.REPO_CURVA_TABLE_UNREADABLE -> R.string.core_repo_curva_table_unreadable
     CoreTextKey.REPO_CURVA_APPLIED_GUARD -> R.string.core_repo_curva_applied_guard
     CoreTextKey.REPO_CURVA_INSMOD_GUARD_UNLOADED -> R.string.core_repo_curva_insmod_guard_unloaded
@@ -433,6 +434,9 @@ internal fun CoreTextKey.stringRes(): Int = when (this) {
     CoreTextKey.DNA_ERR_CLOCK_UNAVAILABLE -> R.string.core_dna_err_clock_unavailable
     CoreTextKey.DNA_ERR_NO_NEIGHBOR -> R.string.core_dna_err_no_neighbor
     CoreTextKey.DNA_ERR_3D_STOPPED -> R.string.core_dna_err_3d_stopped
+    CoreTextKey.DNA_ERR_RESTORE -> R.string.core_dna_err_restore
+    CoreTextKey.DNA_STOP_PAUSE -> R.string.core_dna_stop_pause
+    CoreTextKey.DNA_STOP_HOT -> R.string.core_dna_stop_hot
     CoreTextKey.DNA_ERR_3D_START_REASON -> R.string.core_dna_err_3d_start_reason
     CoreTextKey.DNA_ERR_3D_START -> R.string.core_dna_err_3d_start
     CoreTextKey.DNA_ERR_BAT_READ -> R.string.core_dna_err_bat_read

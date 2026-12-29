@@ -624,8 +624,11 @@ class GpuBenchEngine {
         val divergences = AtomicLong(0)
         /** Paused: GPU stays idle (unloaded baseline or clean curve/clock transition). */
         @Volatile var paused = false
-        /** True while the render thread is actively executing a frame on the GPU. */
-        @Volatile var inFrame = false
+        /**
+         * Set by the render thread itself once it has seen [paused] with no frame in flight (or has
+         * ended). Cleared before every [paused] check, so a pause request never races a new frame.
+         */
+        @Volatile var parked = false
         @Volatile var started = false
         @Volatile var error: String? = null
     }
@@ -651,7 +654,9 @@ class GpuBenchEngine {
             var n = 0L
             counters.started = true
             while (coroutineContext.isActive) {
+                counters.parked = false
                 if (counters.paused) {
+                    counters.parked = true
                     Thread.sleep(5)
                     continue
                 }
@@ -678,6 +683,7 @@ class GpuBenchEngine {
         } finally {
             runCatching { scene?.close() }
             runCatching { session?.close() }
+            counters.parked = true
         }
     }
 }

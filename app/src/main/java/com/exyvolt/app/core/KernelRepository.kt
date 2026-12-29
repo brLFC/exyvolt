@@ -150,7 +150,6 @@ class KernelRepository(
         /** Kernel load-test order: read-only modules first, te_gguard (kprobe) last. */
         val TEST_ORDER = listOf("te_rail", "te_asv", "te_curve", "te_gguard")
         const val GPU_MAX_CLOCK_PATH = "/sys/kernel/gpu/gpu_max_clock"
-        val OCTAL_MODE_RE = Regex("^0?[0-7]{3}$")
     }
 
     /** Marker persisted across process deaths so a crash during a test restores gpu_max_clock mode. */
@@ -880,6 +879,44 @@ class KernelRepository(
         }
     }
 
+    // --- Trial expiry outside the app process (see TrialWatchdog) ---
+
+    private val trialFile get() = File(cacheDir, "uv_trial").absolutePath
+
+    @Volatile private var trialToken: String? = null
+
+    /**
+     * Starts (or restarts) the root-side countdown that returns GPU and CPU to stock unless
+     * [disarmTrial] runs first. Throws when the countdown cannot be confirmed running.
+     */
+    suspend fun armTrial(domains: Set<String>) {
+        val p = ChipProfiles.current
+        val cool = readCooling()
+        val cpuMax = p.clusters.filter { it.domainName in domains }.mapNotNull { cl ->
+            val pol = "/sys/devices/system/cpu/cpufreq/${cl.policy}"
+            val curMax = shell.readFile("$pol/scaling_max_freq")?.trim()?.toIntOrNull() ?: return@mapNotNull null
+            val hwMax = shell.readFile("$pol/cpuinfo_max_freq")?.trim()?.toIntOrNull() ?: return@mapNotNull null
+            val coolType = ClockRequests.coolingType(cl.policy, p.policies)
+            val cooled = (coolType?.let { cool[it] } ?: 0) > 0
+            cl.policy to ClockRequests.cpuMaxToRestore(clockRequest(cl.policy), curMax, hwMax, cooled)
+        }.toMap()
+        val token = java.lang.Long.toString(System.nanoTime(), 36)
+        val restore = TrialWatchdog.restoreStockScript(p.gpuDevfreqDir, p.gpuMinKhz, gpuRequestScript(), cpuMax)
+        val res = shell.exec(TrialWatchdog.armScript(trialFile, token, restore))
+        coreRequire(res.stdout.trim() == "ARMED", { CoreText.Res(CoreTextKey.PROFILE_WATCHDOG) }) {
+            "Trial watchdog did not start: ${res.stderr}"
+        }
+        trialToken = token
+    }
+
+    /** true if no trial is pending or it was disarmed in time; false if it already returned to stock. */
+    suspend fun disarmTrial(): Boolean {
+        val token = trialToken ?: return true
+        val ok = shell.exec(TrialWatchdog.disarmScript(trialFile, token)).stdout.trim() == "DISARMED"
+        trialToken = null
+        return ok
+    }
+
     // --- Silicon DNA: fine-grained GPU control during Stock vs UV test ---
 
     /** Saved curve verified for this GPU (origin + fingerprint), converted into steps. */
@@ -953,50 +990,36 @@ class KernelRepository(
         if (maxKhz <= 0) return false
         ProbePolicy.assertWritablePath(GPU_MAX_CLOCK_PATH)
         val p = GPU_MAX_CLOCK_PATH
-        val probe = shell.exec(
-            "( if [ -e $p ]; then " +
-                "m=\$(stat -c %a $p 2>/dev/null || echo 644); echo \"MODE=\$m\"; " +
-                "chmod 0644 $p 2>/dev/null; " +
-                "echo $maxKhz > $p 2>/dev/null && chmod 0444 $p 2>/dev/null && echo OK=1 || echo OK=0; " +
-                "else echo OK=0; fi )"
-        ).stdout
-        val ok = probe.lineSequence().any { it.trim() == "OK=1" }
-        if (ok && !gpuMaxIsolationMarker.exists()) {
-            val prev = probe.lineSequence()
-                .firstOrNull { it.startsWith("MODE=") }
-                ?.substringAfter('=')
-                ?.trim()
-                ?.takeIf { OCTAL_MODE_RE.matches(it) && it != "444" && it != "0444" }
-                ?: "644"
-            runCatching { gpuMaxIsolationMarker.writeText(prev) }
+        // Record the original mode before touching the node; without a record, leave it alone.
+        val marker = gpuMaxIsolationMarker
+        val recorded = runCatching { marker.readText() }.getOrNull()?.let { GpuMaxIsolation.modeToRestore(it, bootHash) }
+        if (recorded == null) {
+            val mode = shell.exec("stat -c %a $p 2>/dev/null").stdout.trim()
+            val record = GpuMaxIsolation.record(mode, bootHash) ?: return false
+            if (runCatching { marker.writeAtomicText(record) }.isFailure) return false
         }
+        val ok = shell.exec("chmod 0644 $p && echo $maxKhz > $p && chmod 0444 $p").isSuccess
+        if (!ok) releaseGpuMaxClockIsolation()
         return ok
     }
 
     /**
      * Restores `/sys/kernel/gpu/gpu_max_clock` permissions after a test ends (or on app startup
-     * following a crash during a test). Idempotent and safe to call even if never isolated.
+     * following a crash during a test). Acts only on a change this app recorded in this boot, and
+     * forgets it only once the restored mode reads back.
      */
     suspend fun releaseGpuMaxClockIsolation() {
         val marker = gpuMaxIsolationMarker
-        val savedMode = runCatching {
-            if (marker.exists()) marker.readText().trim() else null
-        }.getOrNull()
-            ?.takeIf { OCTAL_MODE_RE.matches(it) && it != "444" && it != "0444" }
-        val p = GPU_MAX_CLOCK_PATH
-        if (marker.exists()) {
-            val mode = savedMode ?: "644"
-            shell.exec("[ -e $p ] && chmod $mode $p 2>/dev/null || true")
-            runCatching { marker.delete() }
-        } else {
-            // Crash fallback if cache was cleared while node remained 0444.
-            shell.exec(
-                "( if [ -e $p ]; then " +
-                    "m=\$(stat -c %a $p 2>/dev/null || echo ''); " +
-                    "[ \"\$m\" = \"444\" ] && chmod 0644 $p 2>/dev/null || true; " +
-                    "fi )"
-            )
+        val saved = runCatching { marker.readText().trim() }.getOrNull() ?: return
+        val mode = GpuMaxIsolation.modeToRestore(saved, bootHash)
+        if (mode == null) {
+            // Another boot: the kernel recreated the node with its own permissions.
+            marker.delete()
+            return
         }
+        val p = GPU_MAX_CLOCK_PATH
+        val res = shell.exec("[ ! -e $p ] || { chmod $mode $p && [ \"\$(stat -c %a $p)\" = \"$mode\" ]; }")
+        if (res.isSuccess) marker.delete()
     }
 
     /** Prepares test state: only te_gguard loaded (te_curve unloaded = stock voltage) and HyPer isolated. */
@@ -1056,23 +1079,15 @@ class KernelRepository(
     suspend fun readGpuRailMv(): Double? =
         runSuspendCatching { readRailsDiag() }.getOrNull()?.let(RailParser::gpuRailMv)
 
-    /** Restores GPU to [snap]: same curve (or stock), guard state, and clock bounds. */
+    /**
+     * Restores GPU to [snap]: same curve (or stock), guard state, and clock bounds.
+     *
+     * A GPU curve only comes back with te_gguard confirmed loaded and the applied steps read back;
+     * otherwise te_curve is unloaded, the GPU stays at stock voltage, and this throws after the clock
+     * bounds are restored.
+     */
     suspend fun restoreGpuAfterTest(snap: GpuTestSnapshot) {
-        shell.exec("lsmod | grep -q '^te_curve ' && rmmod te_curve || true")
-        val params = snap.curveParams
-        val hasG3d = params?.get("g3d")?.isNotBlank() == true
-        if (params != null) {
-            if (hasG3d || snap.guardLoaded) {
-                // Load guard before curve when restoring GPU UV (or when guard was previously armed).
-                shell.exec("lsmod | grep -q '^te_gguard ' || insmod ${RootShell.shellQuote(resolveModulePath("te_gguard"))}")
-            } else {
-                shell.exec("lsmod | grep -q '^te_gguard ' && rmmod te_gguard || true")
-            }
-            val args = params.filterValues { it.isNotBlank() }.entries.joinToString(" ") { (k, v) -> "$k=$v" }
-            shell.exec("insmod ${RootShell.shellQuote(resolveModulePath("te_curve"))} $args")
-        } else if (!snap.guardLoaded) {
-            shell.exec("lsmod | grep -q '^te_gguard ' && rmmod te_gguard || true")
-        }
+        val failure = runSuspendCatching { restoreTestCurve(snap) }.exceptionOrNull()
         // Release userspace gpu_max_clock isolation before restoring clock bounds.
         runSuspendCatching { releaseGpuMaxClockIsolation() }
         // Trigger DVFS transition so restored voltage applies, then restore prior clock bounds.
@@ -1084,6 +1099,38 @@ class KernelRepository(
             (min != avail.first() || max != avail.last()) && min <= max
         // If an app clock request exists this boot, cycleGpuDevfreq already restored it (snap may hold a thermal cap).
         if (userLimits && clockRequest("G3D") == null) setGpuFreq(min!!, max!!)
+        if (failure != null) throw failure
+    }
+
+    private suspend fun unloadTestCurve() {
+        val r = shell.exec("[ ! -d /sys/module/te_curve ] || rmmod te_curve")
+        coreRequire(r.isSuccess, { CoreText.Res(CoreTextKey.REPO_LEGACY_UNLOAD_FAIL, "te_curve") }) {
+            "te_curve did not unload: ${r.stderr}"
+        }
+    }
+
+    private suspend fun restoreTestCurve(snap: GpuTestSnapshot) {
+        unloadTestCurve()
+        val params = snap.curveParams?.filterValues { it.isNotBlank() }
+        val hasG3d = params?.containsKey("g3d") == true
+        if (!hasG3d && !snap.guardLoaded) {
+            shell.exec("[ ! -d /sys/module/te_gguard ] || rmmod te_gguard")
+        }
+        if (params == null) return
+        val args = params.entries.joinToString(" ") { (k, v) -> "$k=$v" }
+        val guard = RootShell.shellQuote(resolveModulePath("te_gguard"))
+        val curve = RootShell.shellQuote(resolveModulePath("te_curve"))
+        val loadGuard = if (hasG3d || snap.guardLoaded) {
+            "[ -d /sys/module/te_gguard ] || insmod $guard || exit 1; [ -d /sys/module/te_gguard ] || exit 1; "
+        } else ""
+        val readBack = params.entries.joinToString("") { (k, v) ->
+            "v=; read -r v 2>/dev/null < /sys/module/te_curve/parameters/$k; [ \"\$v\" = '$v' ] || exit 1; "
+        }
+        val r = shell.exec("( ${loadGuard}insmod $curve $args || exit 1; ${readBack}exit 0 )")
+        if (!r.isSuccess) {
+            unloadTestCurve()
+            coreError(CoreTextKey.DNA_ERR_RESTORE, "Curve not restored after the test, GPU left at stock: ${r.stderr}")
+        }
     }
 
 

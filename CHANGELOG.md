@@ -6,11 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-## [0.0.7-beta] - 2026-12-09
+## [0.0.7-beta] - 2026-12-29
 
-Live 60 s Power & Thermal Sparklines, Named Tuning Profiles & Curve Sharing, Quick Phase 2 Re-Validation, Silicon DNA Efficiency Map with safe HyPer clock isolation, dynamic per-chip GPU Vmin floor, Foreground Service / WakeLock hardening, Compose state slicing, `kmod/s5e9965/` full source parity, and GitHub Actions CI (`versionCode = 7`).
+Live 60 s Power & Thermal Sparklines, Named Tuning Profiles & Curve Sharing, Quick Phase 2 Re-Validation, Silicon DNA Efficiency Map with safe HyPer clock isolation, dynamic per-chip GPU Vmin floor, Foreground Service / WakeLock hardening, Compose state slicing, `kmod/s5e9965/` full source parity, combined CPU + GPU profiles, trial-voltage expiry outside the app process, and GitHub Actions CI (`versionCode = 8`).
+
+### Safety
+- **Trial voltages expire even if the app dies (`TrialWatchdog`)**: applying a curve now starts a detached root countdown (45 s) before any voltage changes. If Android kills or freezes the app during the 15-second confirmation, it unloads `te_curve` and leaves CPU and GPU at stock voltage. Without a confirmed countdown, no voltage is applied.
+- **GPU curve only returns after a test with `te_gguard` loaded**: Silicon DNA and the Efficiency Map confirm the guard and read back the curve when restoring the previous state. If either check fails, the GPU stays at stock voltage and the app says so.
+- **Confirmed render pause and cooldown in Silicon DNA**: the render thread acknowledges the pause before any voltage or clock change. If the pause or the thermal recovery (now up to 60 s) is not confirmed, the test stops and reports only the completed blocks.
+- **Boot module updates are staged**: files are checked in a separate folder and only then moved in. A restart halfway through makes the next boot skip the curve instead of mixing versions.
+- **Page size check**: the real kernel page size must match the module bundle. An unreadable size keeps the app in read-only diagnostics.
 
 ### Added
+- **Combined CPU + GPU profiles (`ProfileSession`, `ProfileCurves`)**: profiles also store the voltage points of every CPU cluster and the CPU governors. GPU-only changes keep manual CPU voltages, and Factory resets both processors together.
+- **Light, dark and system appearance**, also used in exported PNG reports.
 - **Live 60-Second Power & Thermal Sparklines (`PowerSparklineCard`, `PowerHistory`)**:
   - Added a hardware-accelerated Compose `Canvas` rolling chart in **X-Ray › Energy** plotting Battery W, GPU W, CPU W, and GPU °C over the last 60 ticks (`1.0 s` cadence) with automatic gap resets across background pauses, avg/peak summaries, and one-tap CSV export.
 - **Named Tuning Profiles & `.txt` Curve Export/Import (`TuningProfile`, `TuningProfileStore`, `TuningProfilesCard`)**:
@@ -31,6 +40,14 @@ Live 60 s Power & Thermal Sparklines, Named Tuning Profiles & Curve Sharing, Qui
 - **Full `kmod/s5e9965/` Source Parity & GitHub Actions CI**:
   - Added GPL-2.0 kernel module sources for Exynos 2600 (`kmod/s5e9965/{Kbuild,te_asv.c,te_curve.c,te_gguard.c,te_rail.c}`) matching the bundled `android16-6.12` binaries.
   - Added `.github/workflows/ci.yml` running `:app:assembleRelease`, `:app:testReleaseUnitTest`, and `scripts/check.sh` on every push and pull request.
+
+### Fixed
+- A pending CPU clock change is no longer dropped when a GPU change follows it: the queue keeps the latest request per domain.
+- If applying a profile fails, clock ranges with no known previous request return to the full hardware range, and they are now written last.
+- Startup no longer changes `gpu_max_clock` permissions unless ExyVolt itself changed them in the same boot.
+- The boot module card tells a curve still in its 10-minute window apart from one skipped after an earlier failed boot.
+- Efficiency Map points with a single valid block show "Inconclusive" instead of `± 0 mW`.
+- SIOP state is read from the SDHMS mount and checked again after the service restarts.
 
 ### Changed & Optimized
 - **3DMark-Envelope `Heavy3dBench` Calibration**:

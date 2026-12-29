@@ -796,6 +796,9 @@
     <string name="core_dna_err_clock_unavailable">O clock escolhido (%1$d MHz) não tem redução na curva salva ou não está disponível.</string>
     <string name="core_dna_err_no_neighbor">Sem nível vizinho para trocar a tensão da GPU.</string>
     <string name="core_dna_err_3d_stopped">A carga 3D parou: %1$s</string>
+    <string name="core_dna_err_restore">A curva anterior da GPU não voltou depois do teste. A GPU está na tensão de fábrica.</string>
+    <string name="core_dna_stop_pause">O teste parou antes do fim porque a carga 3D não pausou a tempo.</string>
+    <string name="core_dna_stop_hot">O teste parou antes do fim porque a GPU não esfriou a tempo. Deixe o aparelho esfriar e tente de novo.</string>
     <string name="core_dna_err_3d_start_reason">A carga 3D não iniciou: %1$s</string>
     <string name="core_dna_err_3d_start">A carga 3D não iniciou.</string>
     <string name="core_dna_err_bat_read">Falha na leitura da bateria: %1$s</string>
@@ -928,6 +931,7 @@
     <string name="core_profile_table_invalid">O perfil é incompatível com as tabelas atuais ou não foi possível verificar as tensões aplicadas.</string>
     <string name="core_profile_unlock">Este perfil passa do limite normal da CPU. Confira o aviso em Perfis.</string>
     <string name="core_profile_restore">Alguns ajustes anteriores não puderam ser restaurados. Confira clocks, governadores e SIOP.</string>
+    <string name="core_profile_watchdog">Não foi possível iniciar a reversão automática, então nenhuma tensão mudou. Tente de novo.</string>
     <string name="profiles_restored">Curvas anteriores de CPU e GPU restauradas.</string>
     <string name="profiles_cpu_legacy">Este perfil antigo mantém as tensões atuais da CPU.</string>
     <string name="profiles_cpu_row">%1$s · %2$d de %3$d pontos ajustados</string>

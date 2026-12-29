@@ -317,9 +317,12 @@ class ModuleEngine(
         return ready to mods.size
     }
 
+    private fun runningKmi(uname: String = currentKernelRelease()): KernelKmi? =
+        KmiMath.running(uname, android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE))
+
     /** Module set chosen for this device. Reads APK assets only (no extraction), safe at startup. */
     fun currentSetChoice(): KmiMath.SetChoice =
-        setChoice ?: KmiMath.chooseModuleSet(bundledSets(), KmiMath.parse(currentKernelRelease()), currentSoc())
+        setChoice ?: KmiMath.chooseModuleSet(bundledSets(), runningKmi(), currentSoc())
             .also { setChoice = it }
 
     /** Modules in this device's set; falls back to all known modules when unsupported (none become ready). */
@@ -531,7 +534,7 @@ class ModuleEngine(
             val refVermagic = KmiMath.mode(vermagics)?.first
             val snap = KernelAbiSnapshot(
                 unameRelease = uname,
-                kmi = KmiMath.parse(uname),
+                kmi = runningKmi(uname),
                 referenceVermagic = refVermagic,
                 referenceThisModuleSize = refSize?.first,
                 referenceAgreeing = refSize?.second ?: 0,
@@ -674,7 +677,7 @@ class ModuleEngine(
             val t0 = System.nanoTime()
             syncBundledLocked()
             val uname = currentKernelRelease()
-            val kmi = KmiMath.parse(uname)
+            val kmi = runningKmi(uname)
             val soc = currentSoc()
             fun elapsed() = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
 
