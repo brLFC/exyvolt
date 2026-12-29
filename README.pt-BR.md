@@ -5,7 +5,7 @@
 Gerenciador de tensão, frequência, governadores e energia/térmico para aparelhos Samsung Exynos com root, desenvolvido em Kotlin e Jetpack Compose.
 
 > [!NOTE]
-> **Estágio Beta (`0.0.7-beta`)**: o ExyVolt interage diretamente com tabelas de tensão DVFS (`fvmap`), políticas térmicas e módulos de kernel Exynos. Leia [SECURITY.md](SECURITY.md) antes de aplicar alterações de tensão ou térmico.
+> **Estágio Beta (`0.0.8-beta`)**: o ExyVolt interage diretamente com tabelas de tensão DVFS (`fvmap`), políticas térmicas e módulos de kernel Exynos. Leia [SECURITY.md](SECURITY.md) antes de aplicar alterações de tensão ou térmico.
 
 ## Aparelhos e SoCs Suportados
 

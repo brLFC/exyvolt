@@ -5,7 +5,7 @@ English | [Português (BR)](README.pt-BR.md)
 Voltage, frequency, governor, and power/thermal manager for rooted Samsung Exynos devices, built with Kotlin and Jetpack Compose.
 
 > [!NOTE]
-> **Beta status (`0.0.7-beta`)**: ExyVolt directly interacts with Exynos DVFS voltage tables (`fvmap`), thermal policies, and kernel modules. Review [SECURITY.md](SECURITY.md) before applying any voltage or thermal changes.
+> **Beta status (`0.0.8-beta`)**: ExyVolt directly interacts with Exynos DVFS voltage tables (`fvmap`), thermal policies, and kernel modules. Review [SECURITY.md](SECURITY.md) before applying any voltage or thermal changes.
 
 ## Supported Devices & SoCs
 
