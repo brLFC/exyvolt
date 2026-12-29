@@ -58,15 +58,15 @@ object ModuleOutput {
         "te_curve" -> curveStatus(params["table"])?.let { st ->
             if (st.startsWith("ok")) {
                 val pts = curvePoints(params["table"])
-                "tabela de tensões conferida pelo módulo: ${pts.values.sum()} pontos em ${pts.size} domínios"
+                "voltage table verified by the module: ${pts.values.sum()} points in ${pts.size} domains"
             } else {
-                "tabela de tensões recusada pelo módulo: $st"
+                "voltage table refused by the module: $st"
             }
         }
         "te_gguard" -> params["status"]?.lineSequence()?.firstOrNull()?.trim()?.ifEmpty { null }
-        "te_asv" -> kmsg.count { "te_asv G " in it }.takeIf { it > 0 }?.let { "$it grupos ASV lidos" }
+        "te_asv" -> kmsg.count { "te_asv G " in it }.takeIf { it > 0 }?.let { "$it ASV groups read" }
         // R: ESCA regulator table (2600, 1580); V: per-rail requested voltage in ACPM (2400).
-        "te_rail" -> kmsg.count { "te_rail R " in it || "te_rail V " in it }.takeIf { it > 0 }?.let { "$it trilhos lidos" }
+        "te_rail" -> kmsg.count { "te_rail R " in it || "te_rail V " in it }.takeIf { it > 0 }?.let { "$it rails read" }
         else -> null
     }
 

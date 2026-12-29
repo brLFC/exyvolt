@@ -757,22 +757,22 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
                 val app = SupportLog.appSection(
                     BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
                     SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(now),
-                    soc, s.currentKernel, report, s.kernelTest
+                    soc, s.currentKernel, report, s.kernelTest, s.adaptedCount, s.totalModules
                 ) + (if (s.testInterrupted) {
-                    "teste anterior: não terminou (o aparelho reiniciou ou o app fechou durante o teste" +
-                        (s.testInterruptedModule?.let { ", na carga do $it" } ?: "") + ")\n"
-                } else "") + s.sweepInterruption?.let { "\n## AUTO-SWEEP INTERROMPIDO\n${it.report.trimEnd()}\n" }.orEmpty()
+                    "previous test: did not finish (the device rebooted or the app closed during the test" +
+                        (s.testInterruptedModule?.let { ", while loading $it" } ?: "") + ")\n"
+                } else "") + s.sweepInterruption?.let { "\n## AUTO-SWEEP INTERRUPTED\n${it.report.trimEnd()}\n" }.orEmpty()
                 val device = if (s.rootGranted) {
                     runCatching { hwMutex.withLock { repo.collectSupportData(needed) } }.getOrElse { exc ->
                         if (exc is CancellationException) throw exc
-                        "(coleta falhou: ${exc.message})"
+                        "(collection failed: ${exc.message})"
                     }
                 } else {
-                    "(sem root: só o resultado do app)"
+                    "(no root: app result only)"
                 }
                 val text = SupportLog.assemble(app, device, needed)
                 val name = ShareFileNames.supportLogFileName(soc, ShareFileNames.timestamp(now))
-                val saved = if (s.rootGranted) runCatching { repo.exportSupportLog(text, name) } else Result.failure(IllegalStateException("sem root para salvar em Download"))
+                val saved = if (s.rootGranted) runCatching { repo.exportSupportLog(text, name) } else Result.failure(IllegalStateException(str(R.string.no_root_period)))
                 saved.exceptionOrNull()?.let { if (it is CancellationException) throw it }
                 _ui.update { it.copy(supportLog = SupportLogResult(text, saved.getOrNull(), saved.exceptionOrNull()?.message, name)) }
             } finally {
@@ -1258,7 +1258,7 @@ class KernelViewModel(application: Application) : AndroidViewModel(application) 
         val deltas = _ui.value.manualDeltas["G3D"]?.takeIf { it.size == pts.size } ?: pts.map { it.deltaSteps }
         val gpuFloor = HardwareSpec.gpuFloorUv(pts)
         val text = buildString {
-            appendLine("# Curva G3D salva manualmente na aba Avançado")
+            appendLine("# G3D curve saved manually in the Advanced tab")
             FvmapMath.fingerprintHeader(pts).takeIf { it.isNotEmpty() }?.let { appendLine(it) }
             pts.forEachIndexed { i, p ->
                 val targetUv = (p.origUv + deltas[i] * HardwareSpec.STEP_UV).coerceAtLeast(gpuFloor)

@@ -85,13 +85,13 @@ data class AdaptReport(
     fun summary(): String {
         unsupportedReason?.let { return "${ExynosChips.label(soc)} · kernel ${kmi?.branch ?: kernelRelease}: $it." }
         return buildString {
-            append("${readyCount}/${modules.size} módulos prontos para ${kmi?.branch ?: kernelRelease}")
+            append("${readyCount}/${modules.size} modules ready for ${kmi?.branch ?: kernelRelease}")
             if (symbols.isNotEmpty()) {
-                append(" · CRCs: ${count(KmiMath.CrcSource.DEVICE)} do aparelho")
-                count(KmiMath.CrcSource.KMI_FROZEN).takeIf { it > 0 }?.let { append(", $it do GKI") }
+                append(" · CRCs: ${count(KmiMath.CrcSource.DEVICE)} from the device")
+                count(KmiMath.CrcSource.KMI_FROZEN).takeIf { it > 0 }?.let { append(", $it from the GKI") }
                 count(KmiMath.CrcSource.KERNEL_CHECKED).takeIf { it > 0 }?.let { append(", $it conferidos no insmod") }
-                count(KmiMath.CrcSource.NO_CRC).takeIf { it > 0 }?.let { append(", $it sem CRC") }
-                count(KmiMath.CrcSource.NOT_EXPORTED).takeIf { it > 0 }?.let { append(", $it ausentes no kernel") }
+                count(KmiMath.CrcSource.NO_CRC).takeIf { it > 0 }?.let { append(", $it without CRC") }
+                count(KmiMath.CrcSource.NOT_EXPORTED).takeIf { it > 0 }?.let { append(", $it missing from the kernel") }
             }
             append(" · ${"%.1f".format(elapsedMs / 1000.0)} s")
         }
@@ -167,15 +167,15 @@ class ModuleEngine(
 
         /** Parses ELF64 LE sections (.modinfo, .gnu.linkonce.this_module, __versions, .symtab). */
         fun parseElfModule(bytes: ByteArray): ElfModuleInfo {
-            coreRequire(bytes.size >= 64, { CoreText.Res(CoreTextKey.KMI_ERR_TRUNCATED_KO) }) { "Arquivo .ko truncado." }
+            coreRequire(bytes.size >= 64, { CoreText.Res(CoreTextKey.KMI_ERR_TRUNCATED_KO) }) { "Truncated .ko file." }
             coreRequire(
                 bytes[0] == 0x7F.toByte() && bytes[1] == 'E'.code.toByte() && bytes[2] == 'L'.code.toByte() && bytes[3] == 'F'.code.toByte(),
                 { CoreText.Res(CoreTextKey.KMI_ERR_INVALID_ELF) }
-            ) { "Arquivo não é ELF válido." }
+            ) { "Not a valid ELF file." }
             coreRequire(
                 bytes[4] == 2.toByte() && bytes[5] == 1.toByte(),
                 { CoreText.Res(CoreTextKey.KMI_ERR_NOT_ELF64_LE) }
-            ) { "Apenas ELF64 little-endian (aarch64) é suportado." }
+            ) { "Only little-endian ELF64 (aarch64) is supported." }
 
             val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             val shoffLong = bb.getLong(40)
@@ -185,7 +185,7 @@ class ModuleEngine(
             coreRequire(
                 shentsize >= 64 && shnum > 0 && shstrndx < shnum && shoffLong >= 0 && shoffLong + shnum.toLong() * shentsize <= bytes.size,
                 { CoreText.Res(CoreTextKey.KMI_ERR_BAD_SECTIONS) }
-            ) { "Tabela de seções ELF inválida ou truncada." }
+            ) { "Invalid or truncated ELF section table." }
             val shoff = shoffLong.toInt()
 
             val shstrEnt = shoff + shstrndx * shentsize
@@ -194,7 +194,7 @@ class ModuleEngine(
             coreRequire(
                 shstrOffLong >= 0 && shstrSizeLong >= 0 && shstrOffLong + shstrSizeLong <= bytes.size,
                 { CoreText.Res(CoreTextKey.KMI_ERR_BAD_SHSTRTAB) }
-            ) { "Seção .shstrtab inválida ou truncada." }
+            ) { "Invalid or truncated .shstrtab section." }
             val shstrOff = shstrOffLong.toInt()
             val shstrSize = shstrSizeLong.toInt()
 
@@ -246,7 +246,7 @@ class ModuleEngine(
                 }
             }
 
-            val modinfo = sections[".modinfo"] ?: coreError(CoreTextKey.KMI_ERR_NO_MODINFO, "Seção .modinfo ausente no .ko.")
+            val modinfo = sections[".modinfo"] ?: coreError(CoreTextKey.KMI_ERR_NO_MODINFO, ".modinfo section missing from the .ko.")
             var vermagic = ""
             var vermagicOff = -1
             var vermagicSlot = 0
@@ -566,7 +566,7 @@ class ModuleEngine(
         (setChoice as? KmiMath.SetChoice.Unsupported)?.let {
             coreError(
                 CoreText.Res(CoreTextKey.KMI_ERR_NO_MODULES_DEVICE, it.uiReason),
-                "Sem módulos para este aparelho: ${it.reason}."
+                "No modules for this device: ${it.reason}."
             )
         }
         val uname = preloadedAbi?.unameRelease ?: currentKernelRelease()
@@ -577,7 +577,7 @@ class ModuleEngine(
         }
 
         val sourceKo = File(bundledDir, "$modName.ko").takeIf { it.exists() && it.length() > 0L }
-            ?: coreError(CoreTextKey.KMI_ERR_MISSING_BUNDLE_KO, "Módulo $modName.ko não encontrado no bundle interno.", modName)
+            ?: coreError(CoreTextKey.KMI_ERR_MISSING_BUNDLE_KO, "Module $modName.ko not found in the bundled set.", modName)
         val rawBytes = sourceKo.readBytes()
         val srcInfo = parseElfModule(rawBytes)
 
@@ -606,16 +606,16 @@ class ModuleEngine(
             val absent = srcInfo.allImports.filter { it !in ex }.sorted()
             if (absent.isNotEmpty()) {
                 val joined = absent.joinToString(", ")
-                problems += "o kernel não exporta $joined"
+                problems += "the kernel does not export $joined"
                 problemTexts += CoreText.Res(CoreTextKey.KMI_ABI_KERNEL_MISSING_SYMS, joined)
             }
         }
         val targetVermagic = abi.referenceVermagic ?: "$uname ${KmiMath.vermagicFlags(srcInfo.vermagic)}"
         if (srcInfo.vermagicFileOffset <= 0) {
-            problems += "vermagic ausente no .ko"
+            problems += "vermagic missing from the .ko"
             problemTexts += CoreText.Res(CoreTextKey.KMI_ABI_VERMAGIC_MISSING)
         } else if (targetVermagic.length > srcInfo.vermagicSlotBytes) {
-            problems += "o vermagic deste kernel não cabe no espaço do módulo"
+            problems += "this kernel's vermagic does not fit in the module slot"
             problemTexts += CoreText.Res(CoreTextKey.KMI_ABI_VERMAGIC_TOO_LONG)
         }
         coreRequire(
@@ -687,7 +687,7 @@ class ModuleEngine(
                     kmi = kmi,
                     soc = soc,
                     moduleSet = null,
-                    unsupportedReason = (choice as? KmiMath.SetChoice.Unsupported)?.reason ?: "conjunto de módulos não escolhido",
+                    unsupportedReason = (choice as? KmiMath.SetChoice.Unsupported)?.reason ?: "module set not selected",
                     abi = null,
                     symbols = emptyList(),
                     modules = ALL_MODULES.map { ModuleAdaptResult(it, ready = false) },
@@ -711,7 +711,7 @@ class ModuleEngine(
                                 ModuleAdaptResult(
                                     name = mod,
                                     ready = false,
-                                    problems = listOf(exc.message ?: "falha desconhecida"),
+                                    problems = listOf(exc.message ?: "unknown failure"),
                                     symbols = syms.size,
                                     problemTexts = uiList
                                 )

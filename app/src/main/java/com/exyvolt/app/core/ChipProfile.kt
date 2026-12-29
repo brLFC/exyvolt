@@ -165,8 +165,8 @@ object ChipProfiles {
         ),
         clusters = listOf(
             CpuClusterSpec("cl0", "CPUCL0", "Little (0-2)", "policy0", "0-2", 19, 0x1024, 2, "CPUCL0", "CL0", "Little · CL0"),
-            CpuClusterSpec("cl1", "CPUCL1", "Mid Baixo (3-5)", "policy3", "3-5", 19, 0x1098, 3, "CPUCL1", "CL1", "Mid Baixo · CL1"),
-            CpuClusterSpec("cl2", "CPUCL2", "Mid Alto (6-8)", "policy6", "6-8", 19, 0x110C, 4, "CPUCL2", "CL2", "Mid Alto · CL2"),
+            CpuClusterSpec("cl1", "CPUCL1", "Mid Low (3-5)", "policy3", "3-5", 19, 0x1098, 3, "CPUCL1", "CL1", "Mid Low · CL1"),
+            CpuClusterSpec("cl2", "CPUCL2", "Mid High (6-8)", "policy6", "6-8", 19, 0x110C, 4, "CPUCL2", "CL2", "Mid High · CL2"),
             CpuClusterSpec("cl3", "CPUCL3", "Prime (9)", "policy9", "9", 27, 0x1180, 5, "CPUCL3", "Prime", "Prime · CL3")
         ),
         gpuTime = GpuTimeSource.CLOCK_STATS,
@@ -199,8 +199,8 @@ object ChipProfiles {
         ),
         clusters = listOf(
             CpuClusterSpec("cl0", "CPUCL0", "Little (0-3)", "policy0", "0-3", 15, 0x11A8, 2, "LITTLE", "CL0", "Little · CPUCL0"),
-            CpuClusterSpec("cl1", "CPUCL1L", "Mid Baixo (4-6)", "policy4", "4-6", 16, 0x1204, 3, "MIDL", "CL1", "Mid Baixo · CPUCL1L"),
-            CpuClusterSpec("cl2", "CPUCL1H", "Mid Alto (7-8)", "policy7", "7-8", 19, 0x1264, 4, "MIDH", "CL2", "Mid Alto · CPUCL1H"),
+            CpuClusterSpec("cl1", "CPUCL1L", "Mid Low (4-6)", "policy4", "4-6", 16, 0x1204, 3, "MIDL", "CL1", "Mid Low · CPUCL1L"),
+            CpuClusterSpec("cl2", "CPUCL1H", "Mid High (7-8)", "policy7", "7-8", 19, 0x1264, 4, "MIDH", "CL2", "Mid High · CPUCL1H"),
             CpuClusterSpec("cl3", "CPUCL2", "Prime (9)", "policy9", "9", 22, 0x12D8, 5, "BIG", "Prime", "Prime · CPUCL2")
         ),
         gpuTime = GpuTimeSource.DEVFREQ_TIME_IN_STATE,

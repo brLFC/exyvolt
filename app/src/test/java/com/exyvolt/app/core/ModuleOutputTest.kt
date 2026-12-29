@@ -35,7 +35,7 @@ class ModuleOutputTest {
         assertTrue(ModuleOutput.curveValidated(p.params))
         assertEquals(mapOf("G3D" to 2, "CPUCL0" to 1), ModuleOutput.curvePoints(p.params["table"]))
         assertEquals(
-            "tabela de tensões conferida pelo módulo: 3 pontos em 2 domínios",
+            "voltage table verified by the module: 3 points in 2 domains",
             ModuleOutput.summary("te_curve", p.params, p.kmsg)
         )
     }
@@ -56,7 +56,7 @@ class ModuleOutputTest {
         assertEquals(mapOf("G3D" to 2), ModuleOutput.curvePoints(p.params["table"], tag = "X"))
         assertTrue(ModuleOutput.curvePoints(p.params["table"]).isEmpty())
         assertEquals(
-            "tabela de tensões recusada pelo módulo: erro G3D frequencia no ponto 0: 1162000 kHz 900000 uV (esperado 1109000 kHz)",
+            "voltage table refused by the module: erro G3D frequencia no ponto 0: 1162000 kHz 900000 uV (esperado 1109000 kHz)",
             ModuleOutput.summary("te_curve", p.params, p.kmsg)
         )
     }
@@ -66,7 +66,7 @@ class ModuleOutputTest {
         val asv = ModuleOutput.parse("@@K\nte_asv: inicio (so leitura)\nte_asv G MIF 3\nte_asv G INT 2\nte_asv A 0x00 ret=0 val=0x12345678\nte_asv: fim\n")
         assertTrue(asv.params.isEmpty())
         assertEquals(5, asv.kmsg.size)
-        assertEquals("2 grupos ASV lidos", ModuleOutput.summary("te_asv", asv.params, asv.kmsg))
+        assertEquals("2 ASV groups read", ModuleOutput.summary("te_asv", asv.params, asv.kmsg))
 
         val guard = ModuleOutput.parse(
             "@@P status\narmada (arm=1): ponto0 1109000 kHz 893750 uV\n@@K\n" +
@@ -75,14 +75,14 @@ class ModuleOutputTest {
         assertEquals("armada (arm=1): ponto0 1109000 kHz 893750 uV", ModuleOutput.summary("te_gguard", guard.params, guard.kmsg))
 
         val rail = ModuleOutput.parse("@@K\nte_rail R BUCK1 cur=900\nte_rail R BUCK2 cur=800\nte_rail Q x\n")
-        assertEquals("2 trilhos lidos", ModuleOutput.summary("te_rail", rail.params, rail.kmsg))
+        assertEquals("2 rails read", ModuleOutput.summary("te_rail", rail.params, rail.kmsg))
 
         // ACPM format (2400): one V line per rail.
         val acpm = ModuleOutput.parse(
             "@@K\nte_rail: inicio (so leitura)\nte_rail V VDD_CPUCL0 volt=88 id=35 dom=DVFS_IP_CPUCL0 own=1\n" +
                 "te_rail V VDD_G3D volt=0 id=0 dom=DVFS_MIF own=0\nte_rail V VDD_MIF volt=104 id=0 dom=DVFS_MIF own=1\nte_rail: fim\n"
         )
-        assertEquals("3 trilhos lidos", ModuleOutput.summary("te_rail", acpm.params, acpm.kmsg))
+        assertEquals("3 rails read", ModuleOutput.summary("te_rail", acpm.params, acpm.kmsg))
         val none = ModuleOutput.parse("@@K\nte_rail: inicio (so leitura)\nte_rail: sem fvmap\nte_rail: fim\n")
         assertNull(ModuleOutput.summary("te_rail", none.params, none.kmsg))
     }

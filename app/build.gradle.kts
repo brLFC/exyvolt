@@ -22,8 +22,8 @@ android {
         applicationId = "com.exyvolt.app"
         minSdk = 34
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.0.7-beta"
+        versionCode = 10
+        versionName = "0.0.8-beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

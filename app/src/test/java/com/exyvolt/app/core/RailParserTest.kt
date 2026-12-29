@@ -59,9 +59,9 @@ class RailParserTest {
         val rails = RailParser.parse(acpm)
         assertEquals(listOf("VDD_CPUCL0", "VDD_ALIVE", "VDD_G3D", "VDD_MM", "VDD_INT"), rails.map { it.name })
         rails.forEach {
-            assertNull("${it.name}: o ACPM não publica a mínima", it.minMv)
-            assertNull("${it.name}: o ACPM não publica a máxima", it.maxMv)
-            assertNull("${it.name}: o ACPM não publica o frio", it.coldInfo)
+            assertNull("${it.name}: ACPM does not publish the minimum", it.minMv)
+            assertNull("${it.name}: ACPM does not publish the maximum", it.maxMv)
+            assertNull("${it.name}: ACPM does not publish the cold offset", it.coldInfo)
             assertTrue(it.crossLocks.isEmpty())
         }
 

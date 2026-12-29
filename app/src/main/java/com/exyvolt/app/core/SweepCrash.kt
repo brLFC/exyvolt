@@ -26,14 +26,20 @@ import kotlin.math.abs
 object SweepCrash {
 
     const val STAGE_BASELINE = "baseline"
-    const val STAGE_MEASURE = "medindo"
-    const val STAGE_SETTLE = "conferindo a guarda"
-    const val STAGE_LOAD = "carregando a curva"
-    const val STAGE_VALIDATE = "validação 3D"
+    const val STAGE_MEASURE = "measuring"
+    const val STAGE_SETTLE = "checking the guard"
+    const val STAGE_LOAD = "loading the curve"
+    const val STAGE_VALIDATE = "3D validation"
 
-    private val PT: Locale = Locale.forLanguageTag("pt-BR")
+    /** Stage names written up to 0.0.7-beta, in case the app is updated with a breadcrumb pending. */
+    private val OLD_STAGES = mapOf(
+        "medindo" to STAGE_MEASURE,
+        "conferindo a guarda" to STAGE_SETTLE,
+        "carregando a curva" to STAGE_LOAD,
+        "validação 3D" to STAGE_VALIDATE
+    )
 
-    private fun mv(uv: Int) = "%.2f".format(PT, uv / 1000.0)
+    private fun mv(uv: Int, locale: Locale = Locale.US) = "%.2f".format(locale, uv / 1000.0)
 
     private fun String.oneLine() = replace('\n', ' ').replace('\r', ' ').trim()
 
@@ -101,7 +107,7 @@ object SweepCrash {
                     drop = kv["queda"]?.toIntOrNull() ?: 0,
                     margin = kv["margem"]?.toIntOrNull() ?: 0,
                     uv = kv["uv"]?.toIntOrNull() ?: 0,
-                    stage = kv["etapa"].orEmpty(),
+                    stage = kv["etapa"].orEmpty().let { OLD_STAGES[it] ?: it },
                     fingerprint = kv["fp"]?.takeIf { it.isNotEmpty() },
                     bootHash = kv["boot"]?.takeIf { it.isNotEmpty() },
                     pid = kv["pid"]?.toIntOrNull(),
@@ -234,12 +240,12 @@ object SweepCrash {
     fun describeReset(code: String?): String? = when (code?.trim()?.uppercase(Locale.US)) {
         "KPON" -> "kernel panic"
         "WPON" -> "watchdog"
-        "DPON" -> "provável panic de depuração (travamento pego pelo watchdog)"
-        "RPON" -> "reinício pelo sistema"
-        "NPON" -> "ligado normalmente"
-        "MPON" -> "provável reinício forçado pelos botões"
-        "TPON" -> "provável desligamento térmico"
-        "SPON" -> "provável queda de tensão (SMPL)"
+        "DPON" -> "probable debug panic (hang caught by the watchdog)"
+        "RPON" -> "system reboot"
+        "NPON" -> "normal power-on"
+        "MPON" -> "probable forced reboot with the buttons"
+        "TPON" -> "probable thermal shutdown"
+        "SPON" -> "probable voltage drop (SMPL)"
         else -> null
     }
 
@@ -467,43 +473,43 @@ object SweepCrash {
         }
     }
 
-    private fun uvPart(b: Breadcrumb) = if (b.uv > 0) " (${mv(b.uv)} mV)" else ""
+    private fun uvPart(b: Breadcrumb, locale: Locale = Locale.US) = if (b.uv > 0) " (${mv(b.uv, locale)} mV)" else ""
 
     private fun atPhrase(b: Breadcrumb): String = when {
-        b.phase == 2 && b.khz <= 0 -> "Fase 2, ao carregar a curva completa"
-        b.phase == 2 && b.drop > 0 -> "Fase 2, validação 3D em ${b.mhz} MHz com -${b.drop} passos${uvPart(b)}"
-        b.phase == 2 -> "Fase 2, validação 3D em ${b.mhz} MHz na tensão de fábrica"
-        b.step <= 0 -> "Fase 1, ${b.mhz} MHz com a GPU na tensão de fábrica"
-        b.stage == STAGE_SETTLE -> "Fase 1, ${b.mhz} MHz, conferindo a guarda depois do passo -${b.step}"
-        else -> "Fase 1, ${b.mhz} MHz no passo -${b.step}${uvPart(b)}"
+        b.phase == 2 && b.khz <= 0 -> "Phase 2, while loading the full curve"
+        b.phase == 2 && b.drop > 0 -> "Phase 2, 3D validation at ${b.mhz} MHz with -${b.drop} steps${uvPart(b)}"
+        b.phase == 2 -> "Phase 2, 3D validation at ${b.mhz} MHz at stock voltage"
+        b.step <= 0 -> "Phase 1, ${b.mhz} MHz with the GPU at stock voltage"
+        b.stage == STAGE_SETTLE -> "Phase 1, ${b.mhz} MHz, checking the guard after step -${b.step}"
+        else -> "Phase 1, ${b.mhz} MHz at step -${b.step}${uvPart(b)}"
     }
 
     private fun atPhraseUi(b: Breadcrumb): CoreText = when {
         b.phase == 2 && b.khz <= 0 -> CoreText.Res(CoreTextKey.CRASH_AT_P2_LOAD)
-        b.phase == 2 && b.drop > 0 -> CoreText.Res(CoreTextKey.CRASH_AT_P2_DROP, b.mhz, b.drop, uvPart(b))
+        b.phase == 2 && b.drop > 0 -> CoreText.Res(CoreTextKey.CRASH_AT_P2_DROP, b.mhz, b.drop, uvPart(b, Locale.getDefault()))
         b.phase == 2 -> CoreText.Res(CoreTextKey.CRASH_AT_P2_STOCK, b.mhz)
         b.step <= 0 -> CoreText.Res(CoreTextKey.CRASH_AT_P1_STOCK, b.mhz)
         b.stage == STAGE_SETTLE -> CoreText.Res(CoreTextKey.CRASH_AT_P1_SETTLE, b.mhz, b.step)
-        else -> CoreText.Res(CoreTextKey.CRASH_AT_P1_STEP, b.mhz, b.step, uvPart(b))
+        else -> CoreText.Res(CoreTextKey.CRASH_AT_P1_STEP, b.mhz, b.step, uvPart(b, Locale.getDefault()))
     }
 
     /** Single-line summary of the breadcrumb (excludes boot hash and PID). */
     fun where(b: Breadcrumb): String = buildList {
-        add("Fase ${b.phase}")
+        add("Phase ${b.phase}")
         if (b.mhz > 0) add("${b.mhz} MHz")
-        if (b.points.isNotEmpty()) add("pontos ${b.points}")
-        if (b.phase == 1) add(if (b.step > 0) "passo -${b.step}" else "fábrica") else if (b.drop > 0) add("-${b.drop} passos")
+        if (b.points.isNotEmpty()) add("points ${b.points}")
+        if (b.phase == 1) add(if (b.step > 0) "step -${b.step}" else "stock") else if (b.drop > 0) add("-${b.drop} steps")
         if (b.uv > 0) add("${mv(b.uv)} mV")
         if (b.stage.isNotEmpty()) add(b.stage)
-        if (b.margin > 0) add("margem ${b.margin}")
+        if (b.margin > 0) add("margin ${b.margin}")
     }.joinToString(" · ")
 
     fun summaryOf(crumb: Breadcrumb?, outcome: Outcome, userRequested: Boolean): String {
-        val at = crumb?.let(::atPhrase) ?: "ponto desconhecido"
+        val at = crumb?.let(::atPhrase) ?: "unknown point"
         return when {
-            outcome == Outcome.APP_DIED -> "O app fechou no meio do Auto-Sweep ($at). A GPU voltou para a fábrica."
-            userRequested -> "O Auto-Sweep parou num reinício pedido pelo usuário ($at)."
-            else -> "O aparelho reiniciou no meio do Auto-Sweep ($at)."
+            outcome == Outcome.APP_DIED -> "The app closed during Auto-Sweep ($at). The GPU returned to stock."
+            userRequested -> "Auto-Sweep stopped on a reboot requested by the user ($at)."
+            else -> "The device rebooted during Auto-Sweep ($at)."
         }
     }
 
@@ -520,11 +526,11 @@ object SweepCrash {
     }
 
     fun capNote(crumb: Breadcrumb?, verdict: Verdict): String = when {
-        verdict.userRequested -> "Sem limite: o reinício foi pedido pelo usuário."
-        crumb == null -> "Sem limite: a migalha do Sweep estava ilegível."
-        verdict.cap != null -> "Limite gravado: em ${crumb.mhz} MHz, os próximos Auto-Sweeps param no -${verdict.cap}."
-        crumb.phase == 2 && crumb.khz <= 0 -> "Sem limite: o reinício veio ao carregar a curva, sem um clock em teste."
-        else -> "Sem limite: o reinício veio com a GPU na tensão de fábrica, fora do undervolt."
+        verdict.userRequested -> "No cap: the user requested the reboot."
+        crumb == null -> "No cap: the Sweep breadcrumb was unreadable."
+        verdict.cap != null -> "Cap saved: at ${crumb.mhz} MHz, the next Auto-Sweeps stop at -${verdict.cap}."
+        crumb.phase == 2 && crumb.khz <= 0 -> "No cap: the reboot came while loading the curve, with no clock under test."
+        else -> "No cap: the reboot came with the GPU at stock voltage, outside the undervolt."
     }
 
     fun capNoteUi(crumb: Breadcrumb?, verdict: Verdict): CoreText = when {
@@ -538,7 +544,7 @@ object SweepCrash {
     fun reasonLine(v: Verdict): String? = buildList {
         v.code?.let { c -> add(describeReset(c)?.let { "$c ($it)" } ?: c) }
         v.androidReason?.takeIf { it.isNotBlank() }?.let { add(it) }
-        if (v.gpuSignals.isNotEmpty()) add("sinais da GPU no kernel")
+        if (v.gpuSignals.isNotEmpty()) add("GPU signals in the kernel")
     }.joinToString(" · ").ifEmpty { null }
 
     fun reasonLineUi(v: Verdict): CoreText? {
@@ -578,22 +584,22 @@ object SweepCrash {
         val reason = verdict?.let(::reasonLine)
         val capNote = verdict?.let { capNote(crumb, it) }
         val text = buildString {
-            appendLine("ExyVolt $appVersion · Auto-Sweep interrompido")
+            appendLine("ExyVolt $appVersion · Auto-Sweep interrupted")
             appendLine(summary)
-            appendLine("migalha gravada em: ${fmtLocal(writtenMs)}")
-            crumb?.let { appendLine("onde: ${where(it)}") }
-            if (crumb?.legacy == true) appendLine("(migalha de uma versão anterior do app: sem kHz nem margem; a hora é a do arquivo)")
+            appendLine("breadcrumb written: ${fmtLocal(writtenMs)}")
+            crumb?.let { appendLine("where: ${where(it)}") }
+            if (crumb?.legacy == true) appendLine("(breadcrumb from an older app version: no kHz or margin; the time is the file's)")
             if (verdict != null) {
-                appendLine("reinícios depois da migalha: ${verdict.bootsSince ?: "?"}")
-                reason?.let { appendLine("motivo: $it") }
-                verdict.gpuSignals.forEach { appendLine("sinal da GPU: $it") }
+                appendLine("reboots since the breadcrumb: ${verdict.bootsSince ?: "?"}")
+                reason?.let { appendLine("reason: $it") }
+                verdict.gpuSignals.forEach { appendLine("GPU signal: $it") }
                 capNote?.let { appendLine(it) }
             }
             if (info != null) {
                 appendLine()
-                appendLine("--- último reinício ---")
+                appendLine("--- last reboot ---")
                 if (verdict?.latestIsInterrupting == false) {
-                    appendLine("(o aparelho reiniciou de novo depois: estes dados são do último reinício, não do que parou o Sweep)")
+                    appendLine("(the device rebooted again later: this data is from the last reboot, not the one that stopped the Sweep)")
                 }
                 info.resetReason?.let { appendLine("reset_reason: $it${describeReset(it)?.let { d -> " ($d)" }.orEmpty()}") }
                 info.resetCount?.let { appendLine("reset_rwc: $it") }
@@ -602,31 +608,31 @@ object SweepCrash {
                 info.pwrsrc?.let { appendLine("pwrsrc: $it") }
                 info.props.forEach { (k, v) -> if (v.isNotBlank()) appendLine("$k=$v") }
                 if (info.history.isNotEmpty()) {
-                    appendLine("histórico do Android: " + info.history.take(6).joinToString(" · ") { "${it.reason} ${fmtLocal(it.epochS * 1000)}" })
+                    appendLine("Android history: " + info.history.take(6).joinToString(" · ") { "${it.reason} ${fmtLocal(it.epochS * 1000)}" })
                 }
                 info.autoComment?.let { appendLine("auto_comment: ${it.oneLine().take(600)}") }
                 if (info.bootResets.isNotEmpty()) {
                     appendLine()
-                    appendLine("--- reinícios no bootloader (o mais novo primeiro) ---")
+                    appendLine("--- bootloader reboots (newest first) ---")
                     info.bootResetHeader?.let { appendLine(it) }
                     info.bootResets.forEach { appendLine(it.line) }
                 }
                 appendLine()
-                appendLine("--- kernel no fim do boot anterior (last_kmsg filtrado) ---")
+                appendLine("--- kernel at the end of the previous boot (filtered last_kmsg) ---")
                 if (info.kmsg.isEmpty()) {
-                    appendLine("(nada: sem last_kmsg ou sem linhas da GPU, do watchdog ou de panic)")
+                    appendLine("(none: no last_kmsg, or no GPU, watchdog or panic lines)")
                 } else {
                     info.kmsg.forEach { appendLine(it) }
                 }
             }
             sameBoot?.let {
                 appendLine()
-                appendLine("--- GPU e app (mesmo boot) ---")
+                appendLine("--- GPU and app (same boot) ---")
                 appendLine(it.trim())
             }
             appendLine()
-            appendLine("--- log do Auto-Sweep até a interrupção (últimas ${partialLog.size} linhas) ---")
-            if (partialLog.isEmpty()) appendLine("(vazio)") else partialLog.forEach { appendLine(it) }
+            appendLine("--- Auto-Sweep log up to the interruption (last ${partialLog.size} lines) ---")
+            if (partialLog.isEmpty()) appendLine("(empty)") else partialLog.forEach { appendLine(it) }
         }
         return Interruption(
             rebooted = outcome == Outcome.REBOOT,
@@ -647,13 +653,13 @@ object SweepCrash {
         fun block(title: String, body: String?) = buildString {
             appendLine("$title:")
             val lines = body.orEmpty().lines().filter { it.isNotBlank() }
-            if (lines.isEmpty()) appendLine("  (nada)") else lines.forEach { appendLine("  $it") }
+            if (lines.isEmpty()) appendLine("  (none)") else lines.forEach { appendLine("  $it") }
         }
         return buildString {
-            appendLine("disparos do te_gguard: ${fired?.takeIf { it.isNotBlank() } ?: "-"}")
-            append(block("dmesg da GPU", s["dmesg"]))
-            append(block("fim do processo (events)", s["events"]))
-            append(block("crash do app (logcat)", s["crash"]))
+            appendLine("te_gguard triggers: ${fired?.takeIf { it.isNotBlank() } ?: "-"}")
+            append(block("GPU dmesg", s["dmesg"]))
+            append(block("process death (events)", s["events"]))
+            append(block("app crash (logcat)", s["crash"]))
         }.trimEnd()
     }
 

@@ -57,7 +57,7 @@ object ExynosChips {
     fun name(soc: String?): String? = soc?.lowercase()?.let { names[it] }
 
     fun label(soc: String?): String {
-        val s = soc?.lowercase()?.takeIf { it.isNotBlank() } ?: return "chip desconhecido"
+        val s = soc?.lowercase()?.takeIf { it.isNotBlank() } ?: return "unknown chip"
         return names[s]?.let { "$it ($s)" } ?: s
     }
 }
@@ -117,25 +117,25 @@ object KmiMath {
         val problems = mutableListOf<String>()
         val built = parse(moduleVermagic)
         when {
-            running == null -> problems += "versão do kernel em uso ilegível"
-            built == null -> problems += "vermagic do módulo ilegível"
+            running == null -> problems += "running kernel version unreadable"
+            built == null -> problems += "module vermagic unreadable"
             built.base != running.base ->
-                problems += "kernel ${running.base} e módulo compilado para ${built.base}: a adaptação binária não atravessa versões de kernel"
+                problems += "kernel ${running.base} and module built for ${built.base}: binary adaptation does not cross kernel versions"
             built.androidRelease != running.androidRelease ->
-                problems += "ramo GKI ${running.branch} e módulo de ${built.branch}"
+                problems += "GKI branch ${running.branch} and module from ${built.branch}"
             built.generation != running.generation ->
-                problems += "geração KMI ${running.generation ?: "?"} no kernel e ${built.generation ?: "?"} no módulo"
+                problems += "KMI generation ${running.generation ?: "?"} in the kernel and ${built.generation ?: "?"} in the module"
             !built.pagesMatch(running) ->
-                problems += "kernel com páginas de ${running.pageSize ?: "4k"} e módulo de ${built.pageSize ?: "4k"}"
+                problems += "kernel with ${running.pageSize ?: "4k"} pages and module with ${built.pageSize ?: "4k"}"
         }
         if (referenceVermagic != null) {
             val ref = vermagicFlags(referenceVermagic)
             val mod = vermagicFlags(moduleVermagic)
-            if (ref != mod) problems += "opções do kernel diferentes (\"$ref\" no aparelho, \"$mod\" no módulo)"
+            if (ref != mod) problems += "different kernel options (\"$ref\" on the device, \"$mod\" in the module)"
         }
         if (referenceThisModuleSize != null && referenceThisModuleSize != moduleThisModuleSize) {
-            problems += "struct module com 0x${referenceThisModuleSize.toString(16)} bytes no kernel e " +
-                "0x${moduleThisModuleSize.toString(16)} no módulo"
+            problems += "struct module with 0x${referenceThisModuleSize.toString(16)} bytes in the kernel and " +
+                "0x${moduleThisModuleSize.toString(16)} in the module"
         }
         return problems
     }
@@ -180,11 +180,11 @@ object KmiMath {
     // --- Origin of each imported symbol's CRC ---
 
     enum class CrcSource(val label: String) {
-        DEVICE("lido de um módulo oficial do aparelho"),
-        KMI_FROZEN("do kernel GKI, congelado pela KMI"),
-        KERNEL_CHECKED("exportado por um módulo de boot do fornecedor: só o kernel confere, no insmod"),
-        NO_CRC("sem CRC no módulo: o kernel só confere se existe"),
-        NOT_EXPORTED("o kernel em uso não exporta")
+        DEVICE("read from a stock module on the device"),
+        KMI_FROZEN("from the GKI kernel, frozen by the KMI"),
+        KERNEL_CHECKED("exported by a vendor boot module: only the kernel checks it, at insmod"),
+        NO_CRC("no CRC in the module: the kernel only checks that it exists"),
+        NOT_EXPORTED("not exported by the running kernel")
     }
 
     /**
@@ -303,7 +303,7 @@ object KmiMath {
      */
     fun chooseModuleSet(sets: List<ModuleSetInfo>, running: KernelKmi?, soc: String?): SetChoice {
         if (sets.isEmpty()) {
-            return SetChoice.Unsupported("este APK não traz módulos", CoreText.Res(CoreTextKey.KMI_SET_NO_MODULES))
+            return SetChoice.Unsupported("this APK ships no modules", CoreText.Res(CoreTextKey.KMI_SET_NO_MODULES))
         }
         val socL = soc?.lowercase()?.takeIf { it.isNotBlank() }
         val forChip = sets.filter { socL != null && socL in it.socs }
@@ -311,21 +311,21 @@ object KmiMath {
             val known = sets.flatMap { it.socs }.distinct().joinToString { ExynosChips.label(it) }
             val chipLabel = ExynosChips.label(soc)
             return SetChoice.Unsupported(
-                "ainda não há módulos para o $chipLabel. Eles leem a tabela de tensões e a SRAM do " +
-                    "firmware, que mudam de um chip para outro. Hoje: $known",
+                "there are no modules for $chipLabel yet. They read the voltage table and the firmware " +
+                    "SRAM, which differ from chip to chip. Today: $known",
                 CoreText.Res(CoreTextKey.KMI_SET_CHIP_UNSUPPORTED, chipLabel, known)
             )
         }
         if (running == null) {
-            return SetChoice.Unsupported("versão do kernel em uso ilegível", CoreText.Res(CoreTextKey.KMI_SET_KERNEL_UNREADABLE))
+            return SetChoice.Unsupported("running kernel version unreadable", CoreText.Res(CoreTextKey.KMI_SET_KERNEL_UNREADABLE))
         }
         forChip.firstOrNull { it.kmi?.sameKmi(running) == true }?.let { return SetChoice.Ready(it) }
         val built = forChip.joinToString { s -> s.kmi?.let { "${it.branch} (KMI ${it.generation ?: "?"})" } ?: s.dir }
         val gen = running.generation?.toString() ?: "?"
         return SetChoice.Unsupported(
-            "o kernel em uso é ${running.branch} (KMI $gen) e os módulos deste chip foram " +
-                "compilados para $built. Entre KMIs diferentes mudam struct module e os CRCs, então é preciso " +
-                "compilar os módulos para este kernel",
+            "the running kernel is ${running.branch} (KMI $gen) and the modules for this chip were " +
+                "built for $built. struct module and the CRCs change between KMIs, so the modules must be " +
+                "built for this kernel",
             CoreText.Res(CoreTextKey.KMI_SET_KMI_MISMATCH, running.branch, gen, built)
         )
     }
@@ -341,18 +341,18 @@ object KmiMath {
      */
     fun explainInsmodFailure(mod: String, stderr: String): String {
         DISAGREES_RE.find(stderr)?.let {
-            return "O kernel recusou o $mod: o CRC de ${it.groupValues[1]} não confere com este firmware. " +
-                "Rode o Auto-Adapt (Configurações)."
+            return "The kernel refused $mod: the CRC of ${it.groupValues[1]} does not match this firmware. " +
+                "Run Auto-Adapt (Settings)."
         }
         UNKNOWN_RE.find(stderr)?.let {
-            return "O kernel recusou o $mod: ele não exporta ${it.groupValues[1]} (firmware ou chip diferente)."
+            return "The kernel refused $mod: it does not export ${it.groupValues[1]} (different firmware or chip)."
         }
         if (stderr.contains("version magic", ignoreCase = true)) {
-            return "O kernel recusou o $mod pelo vermagic. Rode o Auto-Adapt (Configurações)."
+            return "The kernel refused $mod because of the vermagic. Run Auto-Adapt (Settings)."
         }
-        if (stderr.contains("File exists")) return "O $mod já estava carregado."
+        if (stderr.contains("File exists")) return "$mod was already loaded."
         val last = stderr.lines().map { it.trim() }.lastOrNull { it.isNotEmpty() }
-        return "Falha ao carregar o $mod${last?.let { ": $it" }.orEmpty()}"
+        return "Failed to load $mod${last?.let { ": $it" }.orEmpty()}"
     }
 
     /** Localizable counterpart of [explainInsmodFailure] for user-facing error banners and kernel test rows. */

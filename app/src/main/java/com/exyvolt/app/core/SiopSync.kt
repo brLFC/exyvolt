@@ -182,15 +182,15 @@ object SiopSync {
         val off = r.fileExists
         return when {
             r.oldPid.isEmpty() ->
-                (if (off) "SIOP desligado" else "SIOP ligado") + ": o SDHMS não está rodando, a mudança vale quando ele abrir."
+                (if (off) "SIOP off" else "SIOP on") + ": SDHMS is not running, the change applies when it starts."
             !r.restarted ->
-                (if (off) "SIOP desligado" else "SIOP ligado") + ", mas o SDHMS não voltou em 8 s. O Android costuma reabri-lo; " +
-                    "se o SIOP seguir pendente, reinicie o aparelho."
-            off -> "SIOP desligado na hora: o SDHMS reiniciou sem os limites de CPU, GPU, NPU, modem e brilho. " +
-                "O térmico do kernel continua ativo." +
-                (if (r.chargeStillLimited) " O limite de carga do SDHMS ficou em ${r.siopLevel}: a carga segue limitada até ele mudar ou o aparelho reiniciar." else "")
-            disable == null -> "SDHMS reiniciado com o SIOP ligado."
-            else -> "SIOP religado na hora: o SDHMS reiniciou com os limites dele."
+                (if (off) "SIOP off" else "SIOP on") + ", but SDHMS did not come back within 8 s. Android usually restarts it; " +
+                    "if SIOP stays pending, reboot the device."
+            off -> "SIOP turned off immediately: SDHMS restarted without CPU, GPU, NPU, modem and brightness limits. " +
+                "Kernel thermal protection stays active." +
+                (if (r.chargeStillLimited) " The SDHMS charge limit stayed at ${r.siopLevel}: charging remains limited until it changes or the device reboots." else "")
+            disable == null -> "SDHMS restarted with SIOP on."
+            else -> "SIOP turned back on immediately: SDHMS restarted with its limits."
         }
     }
 

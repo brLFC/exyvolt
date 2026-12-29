@@ -171,7 +171,7 @@ class SweepGuardsTest {
         val dGuard = SweepGuards.diffFaults(base, gTrig)
         assertTrue(dGuard.anyFault)
         assertTrue(dGuard.fvmapRestoredByGuard)
-        assertTrue(dGuard.summary().contains("guarda(+1)"))
+        assertTrue(dGuard.summary().contains("guard(+1)"))
         assertTrue(dGuard.summary().contains("GPU reset succeeded"))
 
         // External HQM counter clear (value decreases) must NOT trigger a false fault.
@@ -231,7 +231,7 @@ class SweepGuardsTest {
         assertTrue(p1.minRatioPct >= 98.0)
         assertTrue(p1.suspectCldvfs)
         assertTrue(SweepGuards.isConfirmedCldvfs(p1, p2))
-        assertTrue(p1.cldvfsReason(p2).contains("intermitente"))
+        assertTrue(p1.cldvfsReason(p2).contains("intermittent"))
 
         // Single-pass OS preemption noise: pass 1 median drops, confirm pass recovers cleanly -> NOT CLDVFS.
         assertFalse(SweepGuards.isConfirmedCldvfs(p1, pClean))

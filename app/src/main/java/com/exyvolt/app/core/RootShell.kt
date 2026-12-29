@@ -72,7 +72,7 @@ object ProbePolicy {
             coreRequire(
                 !cmd.contains(bad),
                 uiText = { CoreText.Res(CoreTextKey.SHELL_POLICY_READ_BLOCKED, bad) },
-                debugMessage = { "Operação bloqueada por segurança (ProbePolicy): acesso proibido a '$bad'." }
+                debugMessage = { "Operation blocked for safety (ProbePolicy): access to '$bad' is forbidden." }
             )
         }
     }
@@ -82,7 +82,7 @@ object ProbePolicy {
             coreRequire(
                 !path.contains(bad),
                 uiText = { CoreText.Res(CoreTextKey.SHELL_POLICY_WRITE_BLOCKED, path, bad) },
-                debugMessage = { "Escrita bloqueada por segurança: '$path' contém '$bad'." }
+                debugMessage = { "Write blocked for safety: '$path' contains '$bad'." }
             )
         }
         val allowed = path == HardwareSpec.SIOP_DISABLE_FILE ||
@@ -91,7 +91,7 @@ object ProbePolicy {
         coreRequire(
             allowed,
             uiText = { CoreText.Res(CoreTextKey.SHELL_POLICY_ALLOWLIST_BLOCKED, path) },
-            debugMessage = { "Escrita bloqueada por lista fechada (ProbePolicy): '$path'." }
+            debugMessage = { "Write blocked, path not on the allowlist (ProbePolicy): '$path'." }
         )
     }
 }
@@ -146,7 +146,7 @@ internal object RootSessions {
                 return ShellResult(
                     127,
                     "",
-                    exc.message ?: "Binário 'su' não encontrado.",
+                    exc.message ?: "'su' binary not found.",
                     exc.message?.let { CoreText.Raw(it) } ?: CoreText.Res(CoreTextKey.SHELL_SU_NOT_FOUND)
                 )
             } ?: return oneShot(command, timeoutMs)
@@ -205,7 +205,7 @@ internal object RootSessions {
             return ShellResult(
                 127,
                 "",
-                exc.message ?: "Binário 'su' não encontrado.",
+                exc.message ?: "'su' binary not found.",
                 exc.message?.let { CoreText.Raw(it) } ?: CoreText.Res(CoreTextKey.SHELL_SU_NOT_FOUND)
             )
         }
@@ -257,7 +257,7 @@ internal object RootSessions {
         )
     }
 
-    fun timeoutMessage(timeoutMs: Long): String = "Timeout após ${TimeUnit.MILLISECONDS.toSeconds(timeoutMs)}s"
+    fun timeoutMessage(timeoutMs: Long): String = "Timeout after ${TimeUnit.MILLISECONDS.toSeconds(timeoutMs)}s"
 
     fun timeoutText(timeoutMs: Long): CoreText = CoreText.Res(CoreTextKey.SHELL_TIMEOUT, TimeUnit.MILLISECONDS.toSeconds(timeoutMs))
 }
@@ -361,7 +361,7 @@ internal class RootSession private constructor(private val process: Process) {
             ShellResult(
                 if (code == 0) -1 else code,
                 clean(bufs[0].toString()),
-                cleanedErr.ifEmpty { "Sessão root encerrada." },
+                cleanedErr.ifEmpty { "Root session closed." },
                 if (cleanedErr.isEmpty()) CoreText.Res(CoreTextKey.SHELL_SESSION_CLOSED) else null
             )
         }

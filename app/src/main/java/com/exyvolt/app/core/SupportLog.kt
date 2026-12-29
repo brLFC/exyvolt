@@ -30,10 +30,10 @@ object SupportLog {
 
     /** Read-only collection script (single su call). [needed] = symbols imported by ExyVolt modules. */
     fun collectScript(needed: Collection<String>): String {
-        val alts = needed.filter { it.matches(Regex("[A-Za-z0-9_]+")) }.sorted().joinToString("|").ifEmpty { "nenhum_simbolo" }
+        val alts = needed.filter { it.matches(Regex("[A-Za-z0-9_]+")) }.sorted().joinToString("|").ifEmpty { "no_symbol" }
         val head = """
             sec() { echo; echo "## §1"; }
-            sec "PROPRIEDADES"
+            sec "PROPERTIES"
             for p in ${PROPS.joinToString(" ")}; do v=§(getprop §p); [ -n "§v" ] && echo "§p=§v"; done
             for f in product_id evt_ver; do [ -r /sys/devices/system/chip-id/§f ] && echo "chip_§f=§(cat /sys/devices/system/chip-id/§f 2>/dev/null)"; done
             [ -r /sys/devices/soc0/soc_id ] && echo "soc0_id=§(cat /sys/devices/soc0/soc_id 2>/dev/null)"
@@ -46,23 +46,23 @@ object SupportLog {
             fi
             sec "ROOT"
             for c in "su -v" "su -V" "ksud -V" "magisk -v" "apd -V"; do o=§(§c 2>/dev/null | head -n 1); [ -n "§o" ] && echo "§c: §o"; done
-            sec "MÓDULOS OFICIAIS"
+            sec "STOCK MODULES"
             for d in /vendor_dlkm/lib/modules /vendor/lib/modules /system_dlkm/lib/modules /odm/lib/modules; do
               [ -d §d ] && echo "§d: §(ls §d 2>/dev/null | grep -c '\.ko§') .ko"
             done
             f=§(ls /vendor_dlkm/lib/modules/*.ko /vendor/lib/modules/*.ko 2>/dev/null | head -n 1)
             [ -n "§f" ] && echo "vermagic (§{f##*/}): §(modinfo -F vermagic §f 2>/dev/null || strings §f | grep -m1 '^vermagic=')"
             ls /vendor_dlkm/lib/modules /vendor/lib/modules 2>/dev/null | grep -iE 'esca|acpm|cal|cmu|dvfs|asv|ect|gpu|sgpu|mali|profiler|thermal|pmic|s2[a-z]|max77|cpufreq|devfreq' | sort -u | head -n 120 | tr '\n' ' '; echo
-            sec "MÓDULOS CARREGADOS"
+            sec "LOADED MODULES"
             cut -d' ' -f1,2 /proc/modules | head -n 400 | tr '\n' ';'; echo
-            sec "SÍMBOLOS DOS MÓDULOS DO EXYVOLT"
+            sec "EXYVOLT MODULE SYMBOLS"
             awk '§3 ~ /^__ksymtab_/ { n = substr(§3, 11); o = (§4 == "") ? "vmlinux" : §4; gsub(/[][]/, "", o); print "K", n, o }' /proc/kallsyms 2>/dev/null | grep -E "^K ($alts) "
             # Functions intercepted via kprobe: not exported, only need to exist with the same name.
             for s in ${KPROBE_TARGETS.joinToString(" ")}; do echo "P §s §(awk -v s=§s '§3 == s { o = (§4 == "") ? "vmlinux" : §4; gsub(/[][]/, "", o); print o; exit }' /proc/kallsyms 2>/dev/null)"; done
-            sec "EXPORTAÇÕES DE FIRMWARE"
+            sec "FIRMWARE EXPORTS"
             awk '§3 ~ /^__ksymtab_/ { n = substr(§3, 11); o = (§4 == "") ? "vmlinux" : §4; print n, o }' /proc/kallsyms 2>/dev/null | grep -iE '$FIRMWARE_EXPORTS' | head -n 300
             sec "CPUFREQ"
-            echo "núcleos (CPU part): §(grep 'CPU part' /proc/cpuinfo 2>/dev/null | awk '{print §NF}' | tr '\n' ' ')"
+            echo "cores (CPU part): §(grep 'CPU part' /proc/cpuinfo 2>/dev/null | awk '{print §NF}' | tr '\n' ' ')"
             for p in /sys/devices/system/cpu/cpufreq/policy*; do
               echo "§{p##*/}: cpus=§(cat §p/related_cpus 2>/dev/null) min=§(cat §p/cpuinfo_min_freq 2>/dev/null) max=§(cat §p/cpuinfo_max_freq 2>/dev/null) gov=§(cat §p/scaling_governor 2>/dev/null) drv=§(cat §p/scaling_driver 2>/dev/null)"
               echo "  freqs: §(cat §p/scaling_available_frequencies 2>/dev/null)"
@@ -77,7 +77,7 @@ object SupportLog {
             for f in gpu_model gpu_freq_table gpu_governor gpu_busy; do [ -r /sys/kernel/gpu/§f ] && echo "§f: §(head -c 300 /sys/kernel/gpu/§f | tr '\n' ' ')"; done
             # Powered-on time per clock: GPU input to the power model (sample first lines to confirm unit).
             if [ -r /sys/kernel/gpu/gpu_clock_stats ]; then
-              echo "gpu_clock_stats: §(grep -c . /sys/kernel/gpu/gpu_clock_stats) linhas"
+              echo "gpu_clock_stats: §(grep -c . /sys/kernel/gpu/gpu_clock_stats) lines"
               head -n 5 /sys/kernel/gpu/gpu_clock_stats 2>/dev/null | sed 's/^/  /'
             fi
             for d in /sys/class/devfreq/*sgpu* /sys/class/devfreq/*mali*; do
@@ -89,33 +89,33 @@ object SupportLog {
                   [ -r "§d/interface/§f" ] && echo "  interface/§f: §(cat §d/interface/§f 2>/dev/null | tr '\n' ' ')"
                 done
                 if [ -r "§d/interface/time_in_state" ]; then
-                  echo "time_in_state da sgpu: §(grep -c '^ *[0-9]' "§d/interface/time_in_state") clocks"
+                  echo "sgpu time_in_state: §(grep -c '^ *[0-9]' "§d/interface/time_in_state") clocks"
                   head -n 5 "§d/interface/time_in_state" 2>/dev/null | sed 's/^/  /'
                 fi
                 if [ -r "§d/interface/dvfs_table" ]; then
-                  echo "  dvfs_table (amostra):"
+                  echo "  dvfs_table (sample):"
                   head -n 6 "§d/interface/dvfs_table" 2>/dev/null | sed 's/^/    /'
                 fi
               fi
             done
-            sec "TÉRMICO"
+            sec "THERMAL"
             for z in /sys/class/thermal/thermal_zone*; do t=§(cat §z/type 2>/dev/null) && echo "§{z##*/}=§t §(cat §z/policy 2>/dev/null)"; done | head -n 80
             for c in /sys/class/thermal/cooling_device*; do t=§(cat §c/type 2>/dev/null) && echo "§{c##*/}=§t max=§(cat §c/max_state 2>/dev/null)"; done | head -n 40
-            echo "sdhms_pid: §(pidof com.sec.android.sdhms 2>/dev/null | wc -w) · ssrm_disable: §([ -e ${HardwareSpec.SIOP_DISABLE_FILE} ] && echo sim || echo não)"
-            sec "ENERGIA"
+            echo "sdhms_pid: §(pidof com.sec.android.sdhms 2>/dev/null | wc -w) · ssrm_disable: §([ -e ${HardwareSpec.SIOP_DISABLE_FILE} ] && echo yes || echo no)"
+            sec "POWER"
             ls /sys/class/power_supply 2>/dev/null | tr '\n' ' '; echo
-            echo "battery_probe: status=§(cat ${HardwareSpec.BAT_DIR}/status 2>/dev/null) current_now=§(cat ${HardwareSpec.BAT_DIR}/current_now 2>/dev/null) voltage_now=§(cat ${HardwareSpec.BAT_DIR}/voltage_now 2>/dev/null) slate=§([ -e ${HardwareSpec.BAT_DIR}/batt_slate_mode ] && echo sim || echo não)"
+            echo "battery_probe: status=§(cat ${HardwareSpec.BAT_DIR}/status 2>/dev/null) current_now=§(cat ${HardwareSpec.BAT_DIR}/current_now 2>/dev/null) voltage_now=§(cat ${HardwareSpec.BAT_DIR}/voltage_now 2>/dev/null) slate=§([ -e ${HardwareSpec.BAT_DIR}/batt_slate_mode ] && echo yes || echo no)"
             for d in /sys/class/backlight/*; do [ -d "§d" ] && echo "backlight (§{d##*/}): cur=§(cat §d/brightness 2>/dev/null) max=§(cat §d/max_brightness 2>/dev/null)"; done
             # Fuel gauge coulomb counter (Silicon DNA & calibration): yes/no only, no raw readings.
-            for f in /sys/class/power_supply/*/fg_data; do [ -r "§f" ] && echo "fg_data (§{f#/sys/class/power_supply/}): contador de carga §(grep -qi '^0x4d:' "§f" && echo sim || echo não)"; done
+            for f in /sys/class/power_supply/*/fg_data; do [ -r "§f" ] && echo "fg_data (§{f#/sys/class/power_supply/}): coulomb counter §(grep -qi '^0x4d:' "§f" && echo yes || echo no)"; done
             for d in /sys/class/power_supply/*fuelgauge*; do [ -d "§d" ] && echo "fg_nodes (§{d##*/}): §(ls §d 2>/dev/null | tr '\n' ' ')"; done
             for p in /sys/firmware/devicetree/base/*/*fuelgauge*/fuelgauge,fg_resistor /sys/firmware/devicetree/base/*fuelgauge*/fuelgauge,fg_resistor; do
               [ -f "§p" ] && { echo "fg_resistor: §(od -An -tu1 "§p" | tr -s ' ')"; break; }
             done
             for d in /sys/bus/iio/devices/*; do [ -r §d/name ] && echo "§{d##*/}: §(cat §d/name)"; done | head -n 60
-            echo "reguladores: §(ls /sys/class/regulator 2>/dev/null | wc -l)"
+            echo "regulators: §(ls /sys/class/regulator 2>/dev/null | wc -l)"
             cat /sys/class/regulator/*/name 2>/dev/null | sort -u | head -n 120 | tr '\n' ' '; echo
-            sec "DEVICE TREE (PROFILER E IDS DE DVFS)"
+            sec "DEVICE TREE (PROFILER AND DVFS IDS)"
             B=/sys/firmware/devicetree/base
             for n in §(ls -d §B/exynos-*-profiler §B/exynos-cpu-profiler/domain@* 2>/dev/null); do
               out=""
@@ -138,43 +138,43 @@ object SupportLog {
             D=/sys/kernel/debug; M=0
             [ -d §D/opp ] || { mount -t debugfs debugfs §D 2>/dev/null && M=1; }
             if [ -d §D/opp ]; then
-              for d in §(ls §D/opp); do echo "opp §d: §(ls -d §D/opp/§d/opp:* 2>/dev/null | wc -l) níveis"; done
+              for d in §(ls §D/opp); do echo "opp §d: §(ls -d §D/opp/§d/opp:* 2>/dev/null | wc -l) levels"; done
               # First CPU of each policy on this device (0/3/6/9 on 2600; 0/4/7/9 on 2400; 0/4/7 on 1580).
               heads=§(for p in /sys/devices/system/cpu/cpufreq/policy*; do c=§(cut -d' ' -f1 §p/related_cpus 2>/dev/null); [ -n "§c" ] && echo "cpu§c"; done)
               for d in §heads §(cd §D/opp && ls -d *sgpu* *dsufreq* *devfreq_mif *devfreq_int 2>/dev/null); do
                 for o in §D/opp/§d/opp:*; do [ -e "§o" ] && echo "O §d §{o##*opp:} §(cat §o/supply-0/u_volt_target 2>/dev/null)"; done
               done
               if [ -r §D/ect/all_dump ]; then
-                echo "ect: §(grep -c 'TABLE NAME' §D/ect/all_dump) tabelas"
+                echo "ect: §(grep -c 'TABLE NAME' §D/ect/all_dump) tables"
                 grep '\[DOMAIN NAME\]' §D/ect/all_dump | awk '{print §NF}' | sort -u | tr '\n' ' '; echo
-                echo "tabelas: §(grep '\[TABLE NAME\]' §D/ect/all_dump | awk '{print §NF}' | sort -u | tr '\n' ' ')"
-                echo "(o ECT inteiro vai no anexo do fim)"
+                echo "tables: §(grep '\[TABLE NAME\]' §D/ect/all_dump | awk '{print §NF}' | sort -u | tr '\n' ' ')"
+                echo "(the full ECT is in the attachment at the end)"
               else
-                echo "ect: não encontrado"
+                echo "ect: not found"
               fi
               ls §D | grep -iE 'esca|acpm|fvmap|dvfs|asv|cal' | tr '\n' ' '; echo
             else
-              echo "debugfs indisponível"
+              echo "debugfs unavailable"
             fi
-            sec "DMESG (MÓDULOS E FIRMWARE)"
+            sec "DMESG (MODULES AND FIRMWARE)"
             # Module load refusals always mention the module name. Avoid "ect_" (matches direct_, select_, object_r)
             # and strip audit lines which may contain app names and user paths.
             dmesg 2>/dev/null | grep -iE 'te_(curve|gguard|rail|asv)|esca|acpm|fvmap|\[ect|exynos.ect|asv' | grep -viE 'audit:|avc:|escape|command line|cmdline|serial' | tail -n 80
         """.trimIndent()
         val tail = """
-            sec "ANEXO · CONFIG DO KERNEL (opções ligadas)"
+            sec "ATTACHMENT · KERNEL CONFIG (enabled options)"
             # Needed to build modules matching the running kernel ABI (struct module, kprobe, CFI, SCS, KASAN).
-            if [ -r /proc/config.gz ]; then zcat /proc/config.gz 2>/dev/null | grep '^CONFIG_' | head -n 6000; else echo "sem /proc/config.gz"; fi
-            sec "ANEXO · ECT COMPLETO"
+            if [ -r /proc/config.gz ]; then zcat /proc/config.gz 2>/dev/null | grep '^CONFIG_' | head -n 6000; else echo "no /proc/config.gz"; fi
+            sec "ATTACHMENT · FULL ECT"
             # Firmware table (DVFS, per-ASV-group voltages, parameters): identical across devices on the
             # same bootloader, with no per-chip ID. Gives fvmap levels per domain and Silicon reference data.
-            if [ -r §D/ect/all_dump ]; then head -n 20000 §D/ect/all_dump; else echo "ect: não encontrado"; fi
+            if [ -r §D/ect/all_dump ]; then head -n 20000 §D/ect/all_dump; else echo "ect: not found"; fi
             [ §M = 1 ] && umount §D 2>/dev/null
             true
         """.trimIndent()
         // Last reboot info (reason, boot history, bootloader table, tail of last_kmsg) runs in a subshell
         // so it does not clobber the debugfs D/M variables used by the ECT attachment.
-        return (head + "\nsec \"ÚLTIMO REINÍCIO\"\n" + SweepCrash.rebootInfoScript() + "\n" + tail).replace('§', '$')
+        return (head + "\nsec \"LAST REBOOT\"\n" + SweepCrash.rebootInfoScript() + "\n" + tail).replace('§', '$')
     }
 
     /** App header and status section (Auto-Adapt and kernel load test) prepended to device collection. */
@@ -185,41 +185,47 @@ object SupportLog {
         soc: String?,
         kernel: String,
         report: AdaptReport?,
-        tests: List<KernelRepository.KernelModuleTest>?
+        tests: List<KernelRepository.KernelModuleTest>?,
+        adaptedModules: Int = 0,
+        totalModules: Int = 0
     ): String = buildString {
-        appendLine("# ExyVolt · log de suporte")
-        appendLine("app: $versionName ($versionCode) · gerado em $stamp")
-        appendLine("Junta o que é preciso para dar suporte a este aparelho: chip, kernel, módulos oficiais,")
-        appendLine("símbolos que os módulos do ExyVolt usam, o que eles leram no teste e o desenho do DVFS; em")
-        appendLine("anexo, a config do kernel e o ECT do firmware. Não inclui número de série, IMEI, contas, MAC")
-        appendLine("nem o unique_id do chip.")
+        appendLine("# ExyVolt · support log")
+        appendLine("app: $versionName ($versionCode) · generated $stamp")
+        appendLine("Collects what is needed to support this device: chip, kernel, stock modules, symbols used by")
+        appendLine("the ExyVolt modules, what they read during the test and the DVFS layout, with the kernel config")
+        appendLine("and firmware ECT attached. Does not include the serial number, IMEI, accounts, MAC addresses")
+        appendLine("or the chip unique_id.")
         appendLine()
-        appendLine("## RESULTADO NO APP")
+        appendLine("## APP RESULT")
         appendLine("chip: ${ExynosChips.label(soc)}")
         appendLine("kernel: ${KmiMath.parse(kernel)?.label ?: kernel}")
         if (report == null) {
-            appendLine("Auto-Adapt: não rodou")
+            // Modules adapted on an earlier launch are reused, so there is no report to print.
+            appendLine(
+                "Auto-Adapt: not run this session" +
+                    if (totalModules > 0) " ($adaptedModules/$totalModules modules already adapted)" else ""
+            )
         } else {
-            report.unsupportedReason?.let { appendLine("sem suporte: $it") }
+            report.unsupportedReason?.let { appendLine("unsupported: $it") }
             report.moduleSet?.let {
                 appendLine(
-                    "conjunto: ${it.dir} (chips ${it.socs.joinToString(", ")}) · ${it.modules.joinToString(" ")}" +
-                        if (it.validationOnly) " · em validação (só leitura)" else ""
+                    "module set: ${it.dir} (chips ${it.socs.joinToString(", ")}) · ${it.modules.joinToString(" ")}" +
+                        if (it.validationOnly) " · in validation (read-only)" else ""
                 )
             }
             appendLine("Auto-Adapt: ${report.summary()}")
             if (report.crcCompared > 0) {
                 appendLine(
-                    "CRCs de compilação × aparelho: ${report.crcCompared - report.crcMismatches.size} iguais, " +
-                        "${report.crcMismatches.size} diferentes" +
+                    "Build × device CRCs: ${report.crcCompared - report.crcMismatches.size} equal, " +
+                        "${report.crcMismatches.size} different" +
                         report.crcMismatches.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = " (", postfix = ")").orEmpty()
                 )
             }
             report.abi?.let { abi ->
-                appendLine("referência: vermagic '${abi.referenceVermagic ?: "?"}' · struct module ${abi.referenceThisModuleSize?.let { "0x" + it.toString(16) } ?: "?"} (${abi.referenceAgreeing}/${abi.officialScanned})")
+                appendLine("reference: vermagic '${abi.referenceVermagic ?: "?"}' · struct module ${abi.referenceThisModuleSize?.let { "0x" + it.toString(16) } ?: "?"} (${abi.referenceAgreeing}/${abi.officialScanned})")
             }
             report.modules.forEach { m ->
-                appendLine("  ${m.name}: ${if (m.ready) "pronto (${m.deviceCrcs}/${m.symbols} CRCs do aparelho)" else "recusado"}${m.problems.joinToString("") { " · $it" }}")
+                appendLine("  ${m.name}: ${if (m.ready) "ready (${m.deviceCrcs}/${m.symbols} device CRCs)" else "refused"}${m.problems.joinToString("") { " · $it" }}")
             }
             KmiMath.CrcSource.entries.forEach { src ->
                 val group = report.symbols.filter { it.source == src }
@@ -227,7 +233,7 @@ object SupportLog {
             }
         }
         if (tests != null) {
-            appendLine("teste no kernel:")
+            appendLine("kernel test:")
             tests.forEach { t ->
                 appendLine("  ${t.status.name.lowercase()} ${t.module}: ${t.detail}${t.summary?.let { " · $it" }.orEmpty()}")
                 t.params.forEach { (name, value) ->
@@ -235,14 +241,14 @@ object SupportLog {
                     value.lineSequence().forEach { appendLine("    $it") }
                 }
                 if (t.kmsg.isNotEmpty()) {
-                    appendLine("    [log do kernel]")
+                    appendLine("    [kernel log]")
                     t.kmsg.forEach { appendLine("    $it") }
                 }
             }
         }
     }
 
-    private const val SYMBOLS_TITLE = "## SÍMBOLOS DOS MÓDULOS DO EXYVOLT"
+    private const val SYMBOLS_TITLE = "## EXYVOLT MODULE SYMBOLS"
 
     /**
      * Replaces "K <symbol> <owner>" lines with a pass/fail list of expected symbols, and "P <fn> [owner]"
@@ -273,10 +279,10 @@ object SupportLog {
             }
         }
         val symbols = needed.sorted().map { s ->
-            found[s]?.let { "✓ $s [$it]" } ?: "✗ $s (não exportado)"
-        }.ifEmpty { listOf("(nenhum símbolo esperado: os módulos não foram lidos)") }
+            found[s]?.let { "✓ $s [$it]" } ?: "✗ $s (not exported)"
+        }.ifEmpty { listOf("(no expected symbols: the modules were not read)") }
         val targets = probes.map { (s, owner) ->
-            if (owner != null) "✓ $s [$owner] · alvo de kprobe" else "✗ $s (alvo de kprobe: não existe neste kernel)"
+            if (owner != null) "✓ $s [$owner] · kprobe target" else "✗ $s (kprobe target: missing from this kernel)"
         }
         val list = (symbols + targets).joinToString("\n")
         val readiness = portingReadiness(deviceRaw, found, probes)
@@ -294,7 +300,7 @@ object SupportLog {
         probeTargets: Map<String, String?>
     ): String {
         val lines = deviceRaw.lines()
-        val hasDeviceSections = lines.any { it.trim() in setOf("## GPU", "## ENERGIA", "## DEBUGFS", "## DEVICE TREE (PROFILER E IDS DE DVFS)") }
+        val hasDeviceSections = lines.any { it.trim() in setOf("## GPU", "## POWER", "## DEBUGFS", "## DEVICE TREE (PROFILER AND DVFS IDS)") }
         if (!hasDeviceSections) return ""
 
         val socModel = lines.firstOrNull { it.startsWith("ro.soc.model=") }?.substringAfter('=')?.trim()
@@ -303,48 +309,48 @@ object SupportLog {
         val hasCal = "cal_dfs_set_rate" in foundSymbols && "cal_asv_get_grp" in foundSymbols
         val hasEscaDump = "get_esca_dump_addr" in foundSymbols
         val escaDesc = when {
-            hasEscaDump -> "sim"
-            foundSymbols["get_fvmap_base"] == "exynos_acpm" -> "não (ACPM)"
-            else -> "não"
+            hasEscaDump -> "yes"
+            foundSymbols["get_fvmap_base"] == "exynos_acpm" -> "no (ACPM)"
+            else -> "no"
         }
         val kprobeOk = probeTargets["amdgpu_device_gpu_recover"] != null
         val hasClockStats = lines.any { it.startsWith("gpu_clock_stats:") }
-        val hasTis = lines.any { it.startsWith("time_in_state da sgpu:") }
+        val hasTis = lines.any { it.startsWith("sgpu time_in_state:") }
         val hasGpuUtil = lines.any { it.startsWith("gpu_busy:") || it.trim().startsWith("interface/current_utilization:") }
-        val hasCoulomb = lines.any { it.startsWith("fg_data (") && it.contains("contador de carga sim") }
+        val hasCoulomb = lines.any { it.startsWith("fg_data (") && it.contains("coulomb counter yes") }
         val curRaw = lines.firstOrNull { it.startsWith("battery_probe:") }
             ?.let { Regex("""current_now=(-?\d+)""").find(it)?.groupValues?.get(1)?.toLongOrNull() }
-        val curUnit = curRaw?.let { if (kotlin.math.abs(it) >= BatteryMath.UA_PROOF) "uA" else "mA (ou ocioso)" }
+        val curUnit = curRaw?.let { if (kotlin.math.abs(it) >= BatteryMath.UA_PROOF) "uA" else "mA (or idle)" }
         val hasProfilerDt = lines.any { it.contains("power-coefficient=") }
         val hasRailDt = lines.any { it.startsWith("rail_dt ") }
         val hasOpp = lines.any { it.startsWith("O ") }
-        val hasEct = lines.any { it.startsWith("ect:") && !it.contains("não encontrado") }
+        val hasEct = lines.any { it.startsWith("ect:") && !it.contains("not found") }
 
         return buildString {
-            appendLine("## RESUMO DE PORTABILIDADE")
-            appendLine("perfil no app: ${profile?.label ?: "novo chip (${ExynosChips.label(socModel)})"}")
+            appendLine("## PORTING SUMMARY")
+            appendLine("app profile: ${profile?.label ?: "new chip (${ExynosChips.label(socModel)})"}")
             appendLine(
-                "núcleo de módulos: fvmap=${yn(hasFvmap)} · cal=${yn(hasCal)} · esca_dump=$escaDesc · kprobe_gpu=${yn(kprobeOk)}"
+                "module core: fvmap=${yn(hasFvmap)} · cal=${yn(hasCal)} · esca_dump=$escaDesc · kprobe_gpu=${yn(kprobeOk)}"
             )
             val gpuTimeDesc = when {
-                hasClockStats -> "gpu_clock_stats (sem IFPO)"
-                hasTis && hasGpuUtil -> "sgpu time_in_state + gpu_busy/utilização"
-                hasTis -> "sgpu time_in_state (sem sinal de utilização)"
-                else -> "não detectado"
+                hasClockStats -> "gpu_clock_stats (no IFPO)"
+                hasTis && hasGpuUtil -> "sgpu time_in_state + gpu_busy/utilization"
+                hasTis -> "sgpu time_in_state (no utilization signal)"
+                else -> "not detected"
             }
-            appendLine("gpu energia: $gpuTimeDesc")
-            val fgDesc = if (hasCoulomb) "contador de carga (fg_data)" else "corrente do driver (sem fg_data)"
-            appendLine("bateria/energia: $fgDesc${curUnit?.let { " · unidade current_now ≈ $it" }.orEmpty()} · profiler DT=${yn(hasProfilerDt)}")
-            appendLine("referências: debugfs opp=${yn(hasOpp)} · ect=${yn(hasEct)} · offsets de trilho DT=${yn(hasRailDt)}")
+            appendLine("gpu power: $gpuTimeDesc")
+            val fgDesc = if (hasCoulomb) "coulomb counter (fg_data)" else "driver current (no fg_data)"
+            appendLine("battery/power: $fgDesc${curUnit?.let { " · current_now unit ≈ $it" }.orEmpty()} · profiler DT=${yn(hasProfilerDt)}")
+            appendLine("references: debugfs opp=${yn(hasOpp)} · ect=${yn(hasEct)} · DT rail offsets=${yn(hasRailDt)}")
         }.trimEnd()
     }
 
-    private fun yn(v: Boolean): String = if (v) "sim" else "não"
+    private fun yn(v: Boolean): String = if (v) "yes" else "no"
 
     private val REDACTIONS = listOf(
-        Regex("(?i)\\b(androidboot\\.[a-z_.]*serial[a-z_]*|serial(no|_number)?|imei\\d?|meid|unique_id|uniqueid)\\s*[=:]\\s*\\S+") to "$1=<removido>",
+        Regex("(?i)\\b(androidboot\\.[a-z_.]*serial[a-z_]*|serial(no|_number)?|imei\\d?|meid|unique_id|uniqueid)\\s*[=:]\\s*\\S+") to "$1=<removed>",
         Regex("\\b([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\\b") to "<mac>",
-        Regex("\\b\\d{15,17}\\b") to "<número>"
+        Regex("\\b\\d{15,17}\\b") to "<number>"
     )
 
     /** Safety net: strips serial numbers, IMEI, MAC addresses, and unique IDs from any line. */

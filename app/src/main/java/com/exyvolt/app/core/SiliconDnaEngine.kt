@@ -171,7 +171,7 @@ class SiliconDnaEngine(
             )
         )
 
-        progress("Conferindo bateria e curva...", 0.01f, CoreText.Res(CoreTextKey.DNA_PHASE_CHECKING))
+        progress("Checking battery and curve...", 0.01f, CoreText.Res(CoreTextKey.DNA_PHASE_CHECKING))
         FuelGaugeProbe.batteryProblemUi(shell, forDna = true)?.let { ui ->
             coreError(ui, "Battery check failed for Silicon DNA.")
         }
@@ -182,15 +182,15 @@ class SiliconDnaEngine(
             ?: if (requestedKhz != null) {
                 coreError(
                     CoreTextKey.DNA_ERR_CLOCK_UNAVAILABLE,
-                    "Clock selecionado (${requestedKhz / 1000} MHz) não tem redução na curva ou não está disponível.",
+                    "The selected clock (${requestedKhz / 1000} MHz) is not lowered by the curve or is not available.",
                     requestedKhz / 1000
                 )
             } else {
-                coreError(CoreTextKey.DNA_ERR_NO_DROP, "A curva não rebaixa nenhum nível de clock da GPU: não há o que medir.")
+                coreError(CoreTextKey.DNA_ERR_NO_DROP, "The curve does not lower any GPU clock level: nothing to measure.")
             }
         val lockKhz = lockOpt.khz
         val viaKhz = DnaMath.neighborKhz(lockKhz, levels)
-            ?: coreError(CoreTextKey.DNA_ERR_NO_NEIGHBOR, "Sem nível vizinho para trocar a tensão da GPU.")
+            ?: coreError(CoreTextKey.DNA_ERR_NO_NEIGHBOR, "No neighboring level to switch the GPU voltage.")
         val factoryMv = lockOpt.origUv / 1000.0
         val uvMv = lockOpt.uvUv / 1000.0
 
@@ -221,7 +221,7 @@ class SiliconDnaEngine(
                 val render = launch(Dispatchers.Default) { heavyBench.runLoad(counters) }
                 try {
                     progress(
-                        "Preparando a GPU (${lockKhz / 1000} MHz travado)...",
+                        "Preparing the GPU (locked at ${lockKhz / 1000} MHz)...",
                         0.03f,
                         CoreText.Res(CoreTextKey.DNA_PHASE_PREPARING, lockKhz / 1000)
                     )
@@ -236,7 +236,7 @@ class SiliconDnaEngine(
                     val seenDmesg = LinkedHashSet(faultSnap.dmesgFaults)
 
                     // Idle baseline: GPU locked, 3D workload paused.
-                    progress("Linha de base sem carga...", 0.05f, CoreText.Res(CoreTextKey.DNA_PHASE_BASELINE))
+                    progress("Baseline without load...", 0.05f, CoreText.Res(CoreTextKey.DNA_PHASE_BASELINE))
                     delay(1_000L)
                     val idleRaw = sample(script, IDLE_US)
                     val voltageFallback = readVoltageNowV()
@@ -244,16 +244,16 @@ class SiliconDnaEngine(
                     // Warmup under load: stabilizes temperature and calibrates coulomb counter scale.
                     counters.paused = false
                     waitRenderStarted(counters)
-                    progress("Aquecendo a GPU com a carga 3D...", 0.09f, CoreText.Res(CoreTextKey.DNA_PHASE_WARMUP))
+                    progress("Warming up the GPU with the 3D load...", 0.09f, CoreText.Res(CoreTextKey.DNA_PHASE_WARMUP))
                     val warmRaw = sample(script, WARMUP_US)
-                    counters.error?.let { coreError(CoreTextKey.DNA_ERR_3D_STOPPED, "A carga 3D parou: $it", it) }
+                    counters.error?.let { coreError(CoreTextKey.DNA_ERR_3D_STOPPED, "The 3D load stopped: $it", it) }
                     val lsbMah = fg?.let { calibrateScale(warmRaw.samples, it.fgResistor) }
                     val idlePower = DnaMath.segmentPower(idleRaw.samples, lsbMah, voltageFallback)?.powerMw
                     val warmPower = DnaMath.segmentPower(warmRaw.samples, lsbMah, voltageFallback)
                     logLines += "lsb_mah=${lsbMah?.let { "%.6e".format(it) } ?: "fallback_sampled"} idle_mw=${idlePower?.let { "%.1f".format(it) } ?: "?"} warm_mw=${warmPower?.powerMw?.let { "%.1f".format(it) } ?: "?"} warm_edges=${DnaMath.counterTransitions(warmRaw.samples).size}"
 
                     // Verify on the PMIC that GPU rail voltage actually changes between modes.
-                    progress("Conferindo a tensão no PMIC...", 0.15f, CoreText.Res(CoreTextKey.DNA_PHASE_PMIC))
+                    progress("Checking the voltage at the PMIC...", 0.15f, CoreText.Res(CoreTextKey.DNA_PHASE_PMIC))
                     val railFactory = repo.readGpuRailMv()
                     if (!pauseRender(counters)) coreError(CoreTextKey.DNA_STOP_PAUSE, "Render pause not confirmed.")
                     repo.setTestCurve(uv = true, spec = curve.spec, lockKhz = lockKhz, viaKhz = viaKhz)
@@ -278,7 +278,7 @@ class SiliconDnaEngine(
                         val p = 0.18f + 0.80f * i / order.size
                         val partial = partialStats(segments)
                         progress(
-                            "Bloco $block/$blockCount · ${if (uv) "curva UV" else "fábrica"}",
+                            "Block $block/$blockCount · ${if (uv) "UV curve" else "stock"}",
                             p,
                             CoreText.Res(if (uv) CoreTextKey.DNA_PHASE_BLOCK_UV else CoreTextKey.DNA_PHASE_BLOCK_STOCK, block, blockCount),
                             partial
@@ -299,7 +299,7 @@ class SiliconDnaEngine(
                         val raw = sample(script, segUs)
                         val wallS = (System.nanoTime() - w0) / 1e9
                         val frames = counters.frames.get() - f0
-                        counters.error?.let { coreError(CoreTextKey.DNA_ERR_3D_STOPPED, "A carga 3D parou: $it", it) }
+                        counters.error?.let { coreError(CoreTextKey.DNA_ERR_3D_STOPPED, "The 3D load stopped: $it", it) }
                         val divDelta = counters.divergences.get() - d0
                         var faultTag = ""
                         if (uv) {
@@ -366,7 +366,7 @@ class SiliconDnaEngine(
                                         clockSnapScript = clockSnapScript,
                                         onCooling = {
                                             progress(
-                                                "Resfriando GPU antes do bloco ${block + 1}/$blockCount...",
+                                                "Cooling GPU before block ${block + 1}/$blockCount...",
                                                 0.18f + 0.80f * (i + 1) / order.size,
                                                 CoreText.Res(CoreTextKey.DNA_PHASE_COOLING, block + 1, blockCount),
                                                 partialStats(segments)
@@ -472,7 +472,7 @@ class SiliconDnaEngine(
                     onState(
                         SiliconDnaState(
                             running = false,
-                            phase = "Concluído",
+                            phase = "Done",
                             progress = 1f,
                             report = report,
                             phaseUi = CoreText.Res(CoreTextKey.DNA_PHASE_DONE)
@@ -554,10 +554,10 @@ class SiliconDnaEngine(
     private suspend fun waitRenderStarted(counters: GpuBenchEngine.RenderLoadCounters) {
         repeat(100) {
             if (counters.started && counters.frames.get() > 0) return
-            counters.error?.let { coreError(CoreTextKey.DNA_ERR_3D_START_REASON, "A carga 3D não iniciou: $it", it) }
+            counters.error?.let { coreError(CoreTextKey.DNA_ERR_3D_START_REASON, "The 3D load did not start: $it", it) }
             delay(100L)
         }
-        coreError(CoreTextKey.DNA_ERR_3D_START, "A carga 3D não iniciou.")
+        coreError(CoreTextKey.DNA_ERR_3D_START, "The 3D load did not start.")
     }
 
     /** Pauses the heavy 3D loop; true once the render thread confirms no GPU frame is in flight. */
@@ -616,7 +616,7 @@ class SiliconDnaEngine(
         coreRequire(
             res.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.DNA_ERR_BAT_READ, res.stderrText) },
-            debugMessage = { "Falha na leitura da bateria: ${res.stderr}" }
+            debugMessage = { "Battery read failed: ${res.stderr}" }
         )
         return DnaMath.parseSegment(res.stdout)
     }
@@ -642,7 +642,7 @@ class SiliconDnaEngine(
             onState(
                 EfficiencyMapState(
                     running = true,
-                    phase = "Resfriando GPU antes de $nextMhz MHz ($tStr °C)...",
+                    phase = "Cooling GPU before $nextMhz MHz ($tStr °C)...",
                     progress = completed.toFloat() / total,
                     currentMhz = nextMhz,
                     completed = completed,
@@ -785,7 +785,7 @@ class SiliconDnaEngine(
         coreRequire(
             targets.isNotEmpty(),
             uiText = { CoreText.Res(CoreTextKey.DNA_ERR_NO_DROP) },
-            debugMessage = { "A curva não rebaixa nenhum nível de clock da GPU." }
+            debugMessage = { "The curve does not lower any GPU clock level." }
         )
 
         val reports = mutableListOf<SiliconDnaReport>()
@@ -832,7 +832,7 @@ class SiliconDnaEngine(
         onState(
             EfficiencyMapState(
                 running = false,
-                phase = "Concluído",
+                phase = "Done",
                 progress = 1f,
                 completed = targets.size,
                 total = targets.size,
@@ -996,16 +996,16 @@ class SiliconDnaEngine(
         /** Headline: saving +/- CI (or why no figure is available). */
         fun dnaHeadline(r: SiliconDnaReport): String = when (r.verdict) {
             DnaMath.Verdict.INCONCLUSIVE -> "Inconclusivo"
-            DnaMath.Verdict.UNSTABLE -> "Curva instável"
+            DnaMath.Verdict.UNSTABLE -> "Unstable curve"
             else -> "${"%+.0f".format(-r.savingMw)} ± ${"%.0f".format(r.savingCiMw)} mW"
         }
 
         fun dnaVerdictText(v: DnaMath.Verdict): String = when (v) {
-            DnaMath.Verdict.SAVES -> "A curva economiza energia (diferença acima do ruído)"
-            DnaMath.Verdict.NO_DIFFERENCE -> "Diferença dentro do ruído da medição"
-            DnaMath.Verdict.COSTS_MORE -> "A curva gastou mais que a fábrica"
-            DnaMath.Verdict.INCONCLUSIVE -> "Poucos blocos válidos para concluir"
-            DnaMath.Verdict.UNSTABLE -> "A GPU errou quadros com a curva: refaça o Sweep"
+            DnaMath.Verdict.SAVES -> "The curve saves power (difference above noise)"
+            DnaMath.Verdict.NO_DIFFERENCE -> "Difference within measurement noise"
+            DnaMath.Verdict.COSTS_MORE -> "The curve used more power than stock"
+            DnaMath.Verdict.INCONCLUSIVE -> "Too few valid blocks to conclude"
+            DnaMath.Verdict.UNSTABLE -> "The GPU rendered wrong frames with the curve: run Sweep again"
         }
     }
 }

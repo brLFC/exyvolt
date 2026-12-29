@@ -63,7 +63,7 @@ class PowerCalibrationEngine(
             onState(PowerCalState(running = true, phase = phase, progress = p.coerceIn(0f, 1f), phaseUi = phaseUi))
         if (pendingFile.exists()) recoverInterrupted()
 
-        progress("Conferindo bateria...", 0.01f, CoreText.Res(CoreTextKey.CAL_PHASE_CHECKING))
+        progress("Checking battery...", 0.01f, CoreText.Res(CoreTextKey.CAL_PHASE_CHECKING))
         FuelGaugeProbe.batteryProblemUi(shell, forDna = false)?.let { ui ->
             coreError(ui, "Battery check failed for power calibration.")
         }
@@ -72,13 +72,13 @@ class PowerCalibrationEngine(
             shell.readFile("${HardwareSpec.BAT_DIR}/voltage_now")?.trim()?.toLongOrNull()?.div(1_000_000.0)
         } else null
         val coeffs = repo.readPowerCoeffs().ifEmpty {
-            coreError(CoreTextKey.CAL_ERR_NO_COEFFS, "Coeficientes do modelo não encontrados no device tree.")
+            coreError(CoreTextKey.CAL_ERR_NO_COEFFS, "Model coefficients not found in the device tree.")
         }
         val boot = repo.readBootVoltTables()
         val sampler = FuelGaugeProbe.loadSamplerScript(context, fg?.path, repo.resolveG3dTempPath())
         val segUs = if (fg != null) SEGMENT_US else SEGMENT_US_SAMPLED
         val conditions = planConditions(coeffs.map { it.domain }.toSet() - "G3D")
-        coreRequire(conditions.isNotEmpty(), { CoreText.Res(CoreTextKey.CAL_ERR_NO_CLUSTERS) }) { "Nenhum cluster com clock travável." }
+        coreRequire(conditions.isNotEmpty(), { CoreText.Res(CoreTextKey.CAL_ERR_NO_CLUSTERS) }) { "No cluster with a lockable clock." }
 
         val raws = mutableListOf<Raw>()
         val order = DnaMath.abbaOrder(BLOCKS)
@@ -98,7 +98,7 @@ class PowerCalibrationEngine(
                         val done = ci * order.size + i
                         val blockNum = i / 4 + 1
                         progress(
-                            "$label a ${cond.khz / 1000} MHz · bloco $blockNum/$BLOCKS · ${if (loaded) "carga" else "ocioso"}",
+                            "$label at ${cond.khz / 1000} MHz · block $blockNum/$BLOCKS · ${if (loaded) "load" else "idle"}",
                             0.03f + 0.95f * done / total,
                             CoreText.Res(
                                 if (loaded) CoreTextKey.CAL_PHASE_BLOCK_LOAD else CoreTextKey.CAL_PHASE_BLOCK_IDLE,
@@ -141,7 +141,7 @@ class PowerCalibrationEngine(
 
         progress("Calculando...", 0.99f, CoreText.Res(CoreTextKey.CAL_PHASE_COMPUTING))
         val cal = compute(raws, coeffs, boot, fg, fallbackVoltageV, kernel)
-        onState(PowerCalState(running = false, phase = "Concluída", progress = 1f, phaseUi = CoreText.Res(CoreTextKey.CAL_PHASE_DONE)))
+        onState(PowerCalState(running = false, phase = "Done", progress = 1f, phaseUi = CoreText.Res(CoreTextKey.CAL_PHASE_DONE)))
         cal
     }
 
@@ -161,7 +161,7 @@ class PowerCalibrationEngine(
                 val ref = DnaMath.meanDriverCurrentMa(r.samples) ?: return@mapNotNull null
                 DnaMath.pickLsbMah(rate, ref, fg.fgResistor)
             }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
-                ?: coreError(CoreTextKey.CAL_ERR_COULOMB_SCALE, "A escala do contador de carga não bateu com a corrente da bateria.")
+                ?: coreError(CoreTextKey.CAL_ERR_COULOMB_SCALE, "The coulomb counter scale did not match the battery current.")
         } else null
         val wantSource = if (lsb != null) DnaMath.Source.COULOMB else DnaMath.Source.SAMPLED
         val conditions = raws.groupBy { it.cond }.map { (cond, rs) ->
@@ -180,7 +180,7 @@ class PowerCalibrationEngine(
         coreRequire(
             factors.isNotEmpty(),
             uiText = { CoreText.Res(CoreTextKey.CAL_ERR_FIT_FAILED) },
-            debugMessage = { "A medida não fechou (bateria instável ou o aparelho em uso). Tente de novo com o aparelho parado." }
+            debugMessage = { "The measurement did not converge (unstable battery or device in use). Try again with the device idle." }
         )
         return PowerCal(
             factors.sortedBy { PowerMath.DISPLAY_ORDER.indexOf(it.domain).let { i -> if (i < 0) 99 else i } },
@@ -225,7 +225,7 @@ class PowerCalibrationEngine(
         coreRequire(
             v.size >= 4,
             uiText = { CoreText.Res(CoreTextKey.CAL_ERR_CLUSTER_LIMITS, c.domain) },
-            debugMessage = { "Não consegui ler os limites de clock de ${c.domain}." }
+            debugMessage = { "Could not read the clock limits of ${c.domain}." }
         )
         // Effective ceiling may be thermally capped; if the app has a saved request this boot, restore that.
         val req = repo.clockRequest(c.policy)
@@ -240,7 +240,7 @@ class PowerCalibrationEngine(
         coreRequire(
             r.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.CAL_ERR_CLUSTER_LOCK, c.domain, r.stderrText) },
-            debugMessage = { "Falha ao travar o clock de ${c.domain}: ${r.stderr}" }
+            debugMessage = { "Failed to lock the clock of ${c.domain}: ${r.stderr}" }
         )
     }
 
@@ -402,7 +402,7 @@ class PowerCalibrationEngine(
         coreRequire(
             res.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.DNA_ERR_BAT_READ, res.stderrText) },
-            debugMessage = { "Falha na leitura da bateria: ${res.stderr}" }
+            debugMessage = { "Battery read failed: ${res.stderr}" }
         )
         val out = res.stdout
         val samples = DnaMath.parseSegment(out.substringAfter("=MEAS").substringBefore("=END")).samples

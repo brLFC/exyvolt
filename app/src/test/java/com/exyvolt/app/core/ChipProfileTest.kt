@@ -138,7 +138,7 @@ class ChipProfileTest {
         sets.forEach { set ->
             val socs = KmiMath.manifestSocs(KmiMath.parseSetManifest(File(set, "set.prop").readText()))
             assertTrue(set.name, socs.isNotEmpty())
-            socs.forEach { soc -> assertTrue("${set.name}: $soc sem perfil de chip", ChipProfiles.forSoc(soc) != null) }
+            socs.forEach { soc -> assertTrue("${set.name}: $soc has no chip profile", ChipProfiles.forSoc(soc) != null) }
         }
     }
 
@@ -155,8 +155,8 @@ class ChipProfileTest {
         assertEquals(listOf("G3D", "CPUCL3", "CPUCL2", "CPUCL1", "CPUCL0"), e2600.displayOrder)
         assertEquals(
             listOf(
-                "CPUCL3" to "Prime · CL3", "CPUCL2" to "Mid Alto · CL2", "CPUCL1" to "Mid Baixo · CL1", "CPUCL0" to "Little · CL0",
-                "G3D" to "GPU · G3D", "DSU" to "DSU · cache L3", "MIF" to "MIF · memória", "INT" to "INT · barramento"
+                "CPUCL3" to "Prime · CL3", "CPUCL2" to "Mid High · CL2", "CPUCL1" to "Mid Low · CL1", "CPUCL0" to "Little · CL0",
+                "G3D" to "GPU · G3D", "DSU" to "DSU · L3 cache", "MIF" to "MIF · memory", "INT" to "INT · bus"
             ),
             SiliconMath.displayDomains(e2600)
         )
@@ -575,7 +575,7 @@ class ChipProfileTest {
         assertEquals(List(12) { -2 }, FvmapMath.computeCurveSteps(g3d, curva))
         // One chip's curve does not pass validation on another.
         assertEquals(
-            "curva.txt: esperados 15 pontos (0..14), encontrados 12.",
+            "curva.txt: expected 15 points (0..14), found 12.",
             runCatching { FvmapMath.parseCurvaText(text, e2600.gpuLevels) }.exceptionOrNull()?.message
         )
     }

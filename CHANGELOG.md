@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.0.8-beta] - 2026-12-29
+
+Maintenance release: English logs and diagnostics (`versionCode = 10`).
+
+### Changed
+- **English logs and diagnostics**: the support log, Auto-Sweep log, interrupted-Sweep report, boot module log and internal error messages are now written in English. Lines printed by the bundled kernel modules themselves are unchanged.
+- **Exported file names and headers**: support logs are saved as `support-<soc>-<date>.txt` and curves as `exyvolt-curve-<soc>-<date>.txt`, with English headers. Curves and interrupted-Sweep records saved by earlier versions are still recognized.
+
+### Fixed
+- The battery status without root and the support-log save error no longer appear in Portuguese when the app runs in English.
+- The support log now says when Auto-Adapt reused modules adapted earlier, instead of only "not run".
+
 ## [0.0.7-beta] - 2026-12-29
 
 Live 60 s Power & Thermal Sparklines, Named Tuning Profiles & Curve Sharing, Quick Phase 2 Re-Validation, Silicon DNA Efficiency Map with safe HyPer clock isolation, dynamic per-chip GPU Vmin floor, Foreground Service / WakeLock hardening, Compose state slicing, `kmod/s5e9965/` full source parity, combined CPU + GPU profiles, trial-voltage expiry outside the app process, and GitHub Actions CI (`versionCode = 8`).

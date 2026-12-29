@@ -43,9 +43,9 @@ object ShareFileNames {
         return sanitize("exyvolt-$k-${socToken(soc)}-$stamp", "txt", fallbackBase = "exyvolt-log")
     }
 
-    /** Support log filename matching `/sdcard/Download/ExyVolt/suporte-<soc>-<yyyyMMdd-HHmm>.txt`. */
+    /** Support log filename matching `/sdcard/Download/ExyVolt/support-<soc>-<yyyyMMdd-HHmm>.txt`. */
     fun supportLogFileName(soc: String?, stamp: String = timestamp()): String =
-        sanitize("suporte-${socToken(soc)}-$stamp", "txt", fallbackBase = "suporte")
+        sanitize("support-${socToken(soc)}-$stamp", "txt", fallbackBase = "support")
 
     /** Standard `.png` filename for shareable cards (`ExyVolt_<kind>_<soc>_<yyyyMMdd-HHmm>.png`). */
     fun pngFileName(kind: String, soc: String?, stamp: String = timestamp()): String {
@@ -61,5 +61,5 @@ object ShareFileNames {
 
     /** Standard `.txt` filename for exported GPU voltage curves (`exyvolt-curva-<soc>-<yyyyMMdd-HHmm>.txt`). */
     fun curveFileName(soc: String?, stamp: String = timestamp()): String =
-        sanitize("exyvolt-curva-${socToken(soc)}-$stamp", "txt", fallbackBase = "exyvolt-curva")
+        sanitize("exyvolt-curve-${socToken(soc)}-$stamp", "txt", fallbackBase = "exyvolt-curve")
 }

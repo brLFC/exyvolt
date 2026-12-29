@@ -15,6 +15,7 @@ import com.exyvolt.app.core.CurvaSource
 import com.exyvolt.app.core.DnaMath
 import com.exyvolt.app.core.KmiMath
 import com.exyvolt.app.core.LocalizedThrowable
+import com.exyvolt.app.core.NO_ROOT_STATUS
 import com.exyvolt.app.core.SiliconDnaEngine
 import com.exyvolt.app.core.SiliconDnaReport
 import com.exyvolt.app.core.SiliconMath
@@ -104,6 +105,7 @@ internal fun batteryStatusUi(raw: String?): String = when (raw?.trim()) {
     "Full" -> stringResource(R.string.bat_status_full)
     "Not charging" -> stringResource(R.string.bat_status_not_charging)
     "Unknown" -> stringResource(R.string.bat_status_unknown)
+    NO_ROOT_STATUS -> stringResource(R.string.no_root_plain)
     else -> raw.trim()
 }
 
@@ -154,16 +156,16 @@ internal fun siliconDomainUi(key: String, fallback: String): String =
 /** Localizes cluster tier names embedded in a clock-domain header label. */
 @Composable
 internal fun clockDomainLabelUi(label: String): String = label
-    .replace("Mid Baixo", stringResource(R.string.cluster_mid_low))
-    .replace("Mid Alto", stringResource(R.string.cluster_mid_high))
+    .replace("Mid Low", stringResource(R.string.cluster_mid_low))
+    .replace("Mid High", stringResource(R.string.cluster_mid_high))
 
 @StringRes
 internal fun siliconOtherGroupLabelRes(label: String): Int? = when (label) {
-    "Vídeo" -> R.string.silicon_other_video
-    "Áudio/VPS" -> R.string.silicon_other_audio_vps
-    "Áudio" -> R.string.silicon_other_audio
-    "Câmera" -> R.string.silicon_other_camera
-    "Tela" -> R.string.silicon_other_display
+    "Video" -> R.string.silicon_other_video
+    "Audio/VPS" -> R.string.silicon_other_audio_vps
+    "Audio" -> R.string.silicon_other_audio
+    "Camera" -> R.string.silicon_other_camera
+    "Display" -> R.string.silicon_other_display
     else -> null
 }
 

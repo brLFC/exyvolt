@@ -87,7 +87,7 @@ class DnaMathTest {
         for (phase in listOf(0L, 40_000L, 90_000L, 175_000L, 200_000L, 290_000L, 330_000L)) {
             val seg = DnaMath.parseSegment(syntheticOutput(phaseUs = phase))
             val rate = DnaMath.counterRatePerSecond(seg.samples)!!
-            assertTrue("fase $phase: $rate vs $expectedRate", abs(rate - expectedRate) / expectedRate < 0.02)
+            assertTrue("phase $phase: $rate vs $expectedRate", abs(rate - expectedRate) / expectedRate < 0.02)
         }
     }
 

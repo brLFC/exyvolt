@@ -217,8 +217,8 @@ object DnaMath {
     const val MIN_COUNTER_EDGES = 5
 
     enum class Source(val label: String) {
-        COULOMB("contador de carga do fuel gauge"),
-        SAMPLED("corrente amostrada do driver")
+        COULOMB("fuel gauge coulomb counter"),
+        SAMPLED("sampled driver current")
     }
 
     data class SegmentPower(val currentMa: Double, val voltageV: Double, val powerMw: Double, val source: Source)

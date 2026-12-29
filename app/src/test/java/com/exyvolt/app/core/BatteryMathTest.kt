@@ -132,10 +132,10 @@ class BatteryMathTest {
     fun fuelGaugeProbeParsesTaggedBatteryProblemSafely() {
         // Missing/empty battery/status must not swallow ac/online=1 into status.
         val pluggedMissingStatus = "ST=\nON=1\nON=0\nON=0\nON=0\n"
-        assertTrue(FuelGaugeProbe.parseBatteryProblem(pluggedMissingStatus, "o teste")!!.contains("Desconecte"))
+        assertTrue(FuelGaugeProbe.parseBatteryProblem(pluggedMissingStatus, "the test")!!.contains("Unplug"))
         val cleanDischarge = "ST=Discharging\nON=0\nON=0\nON=0\nON=0\n"
-        assertNull(FuelGaugeProbe.parseBatteryProblem(cleanDischarge, "o teste"))
+        assertNull(FuelGaugeProbe.parseBatteryProblem(cleanDischarge, "the test"))
         val paused = "ST=Not charging\nON=0\nON=0\nON=0\nON=0\n"
-        assertTrue(FuelGaugeProbe.parseBatteryProblem(paused, "o teste")!!.contains("Not charging"))
+        assertTrue(FuelGaugeProbe.parseBatteryProblem(paused, "the test")!!.contains("Not charging"))
     }
 }

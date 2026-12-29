@@ -22,7 +22,7 @@ object ClockRequests {
         }.toMap()
 
     /** Source holding the ceiling below the requested max. */
-    enum class CapSource(val label: String) { THERMAL("pelo térmico"), SYSTEM("pelo sistema") }
+    enum class CapSource(val label: String) { THERMAL("by thermal"), SYSTEM("by the system") }
 
     fun encode(bootHash: String, requests: Map<String, Request>): String = buildString {
         appendLine("boot=$bootHash")

@@ -109,10 +109,10 @@ object SweepGuards {
             val mhzPart = if (cappedMhz > 0) " ${cappedMhz}MHz" else ""
             return when (status) {
                 ClockStatus.HELD -> "ok"
-                ClockStatus.THERMAL_CAP -> "teto térmico TMU(c=$thermalState$mhzPart$pctPart)"
-                ClockStatus.SIOP_CAP -> "teto SIOP(${siopMaxKhz / 1000}MHz$pctPart)"
-                ClockStatus.EXTERNAL_CAP -> "teto SO/QoS($mhzPart$pctPart)".replace("( ", "(")
-                ClockStatus.CLOCK_DRIFT -> "desvio clock($pctPart)".replace("( ", "(")
+                ClockStatus.THERMAL_CAP -> "TMU thermal cap(c=$thermalState$mhzPart$pctPart)"
+                ClockStatus.SIOP_CAP -> "SIOP cap(${siopMaxKhz / 1000}MHz$pctPart)"
+                ClockStatus.EXTERNAL_CAP -> "OS/QoS cap($mhzPart$pctPart)".replace("( ", "(")
+                ClockStatus.CLOCK_DRIFT -> "clock drift($pctPart)".replace("( ", "(")
             }
         }
     }
@@ -277,7 +277,7 @@ object SweepGuards {
         fun summary(): String {
             if (!anyFault) return ""
             val parts = mutableListOf<String>()
-            if (guardFiredDelta > 0) parts += "guarda(+$guardFiredDelta)"
+            if (guardFiredDelta > 0) parts += "guard(+$guardFiredDelta)"
             if (gpuInfoDeltas.isNotEmpty()) {
                 parts += "gpu_info(" + gpuInfoDeltas.entries.joinToString(",") { "${it.key}+${it.value}" } + ")"
             }
@@ -384,21 +384,21 @@ object SweepGuards {
      */
     fun verifyCurveUv(tableRaw: String?, expectedUvByIndex: Map<Int, Int>): String? {
         if (expectedUvByIndex.isEmpty()) return null
-        if (tableRaw.isNullOrBlank()) return "te_curve/table ilegível"
+        if (tableRaw.isNullOrBlank()) return "te_curve/table unreadable"
         val g3d = FvmapMath.parseTeCurveTable(tableRaw).points
             .filter { it.domain == "G3D" }
             .associateBy { it.index }
-        if (g3d.isEmpty()) return "sem pontos G3D em te_curve/table"
+        if (g3d.isEmpty()) return "no G3D points in te_curve/table"
         val mismatches = mutableListOf<String>()
         expectedUvByIndex.toSortedMap().forEach { (idx, expUv) ->
             val curUv = g3d[idx]?.curUv
             if (curUv == null) {
-                mismatches += "p$idx=ausente"
+                mismatches += "p$idx=missing"
             } else if (curUv != expUv) {
                 mismatches += "p$idx=${curUv / 1000.0}mV!=${expUv / 1000.0}mV"
             }
         }
-        return if (mismatches.isEmpty()) null else "fvmap divergiu (${mismatches.joinToString(",")})"
+        return if (mismatches.isEmpty()) null else "fvmap mismatch (${mismatches.joinToString(",")})"
     }
 
     // --- 4. CLDVFS throughput knee analysis ---
@@ -416,7 +416,7 @@ object SweepGuards {
             return if (bestMin < CLDVFS_MIN_RATIO_PCT) {
                 "CLDVFS (${"%.1f".format(bestMin)}%)"
             } else {
-                "CLDVFS intermitente (med=${"%.1f".format(bestMed)}%)"
+                "intermittent CLDVFS (med=${"%.1f".format(bestMed)}%)"
             }
         }
     }

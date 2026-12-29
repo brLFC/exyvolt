@@ -59,18 +59,18 @@ class KmiMathTest {
 
         val k66 = KmiMath.abiProblems(builtVermagic, 0x640, KmiMath.parse("6.6.66-android15-8-g1-4k"), null, null)
         assertEquals(1, k66.size)
-        assertTrue(k66.single(), k66.single().contains("não atravessa versões de kernel"))
+        assertTrue(k66.single(), k66.single().contains("does not cross kernel versions"))
 
         val gen = KmiMath.abiProblems(builtVermagic, 0x640, KmiMath.parse("6.12.69-android16-7-g1-4k"), null, null)
-        assertTrue(gen.single(), gen.single().contains("geração KMI"))
+        assertTrue(gen.single(), gen.single().contains("KMI generation"))
 
         val layout = KmiMath.abiProblems(builtVermagic, 0x640, KmiMath.parse(running), "$running $flags", 0x680)
         assertTrue(layout.single(), layout.single().contains("struct module"))
 
         val opts = KmiMath.abiProblems(builtVermagic, 0x640, KmiMath.parse(running), "$running SMP mod_unload modversions aarch64", 0x640)
-        assertTrue(opts.single(), opts.single().contains("opções do kernel"))
+        assertTrue(opts.single(), opts.single().contains("kernel options"))
 
-        assertEquals(listOf("versão do kernel em uso ilegível"), KmiMath.abiProblems(builtVermagic, 0x640, null, null, null))
+        assertEquals(listOf("running kernel version unreadable"), KmiMath.abiProblems(builtVermagic, 0x640, null, null, null))
     }
 
     @Test
@@ -150,7 +150,7 @@ class KmiMathTest {
         assertTrue((otherChip as KmiMath.SetChoice.Unsupported).reason.contains("Exynos 2500 (s5e9955)"))
 
         val otherKernel = KmiMath.chooseModuleSet(listOf(s26Set), KmiMath.parse("6.12.69-android16-7-g1-4k"), "s5e9965")
-        assertTrue((otherKernel as KmiMath.SetChoice.Unsupported).reason.contains("compilar os módulos"))
+        assertTrue((otherKernel as KmiMath.SetChoice.Unsupported).reason.contains("built for this kernel"))
 
         assertTrue(KmiMath.chooseModuleSet(emptyList(), KmiMath.parse(running), "s5e9965") is KmiMath.SetChoice.Unsupported)
         assertTrue(KmiMath.chooseModuleSet(listOf(s26Set), KmiMath.parse(running), null) is KmiMath.SetChoice.Unsupported)
@@ -208,7 +208,7 @@ class KmiMathTest {
 
     @Test
     fun manifestParsing() {
-        val props = KmiMath.parseSetManifest("# comentário\nkmi=android16-6.12\nsocs = s5e9965, S5E9955 \n\nlixo\n")
+        val props = KmiMath.parseSetManifest("# comment\nkmi=android16-6.12\nsocs = s5e9965, S5E9955 \n\njunk\n")
         assertEquals("android16-6.12", props["kmi"])
         assertEquals(setOf("s5e9965", "s5e9955"), KmiMath.manifestSocs(props))
     }
@@ -216,12 +216,12 @@ class KmiMathTest {
     @Test
     fun insmodFailuresAreTranslated() {
         val crc = "insmod: failed to load te_curve.ko: Exec format error\n[ 12.3] te_curve: disagrees about version of symbol get_fvmap_base"
-        assertTrue(KmiMath.explainInsmodFailure("te_curve", crc).contains("CRC de get_fvmap_base"))
+        assertTrue(KmiMath.explainInsmodFailure("te_curve", crc).contains("CRC of get_fvmap_base"))
         val unknown = "insmod: failed: No such file or directory\n[ 1.0] te_rail: Unknown symbol get_esca_dump_addr (err -2)"
-        assertTrue(KmiMath.explainInsmodFailure("te_rail", unknown).contains("não exporta get_esca_dump_addr"))
+        assertTrue(KmiMath.explainInsmodFailure("te_rail", unknown).contains("does not export get_esca_dump_addr"))
         assertTrue(KmiMath.explainInsmodFailure("te_asv", "te_asv: version magic 'x' should be 'y'").contains("vermagic"))
-        assertTrue(KmiMath.explainInsmodFailure("te_gguard", "insmod: failed to load: File exists").contains("já estava carregado"))
-        assertEquals("Falha ao carregar o te_rail: erro qualquer", KmiMath.explainInsmodFailure("te_rail", "\nerro qualquer\n"))
+        assertTrue(KmiMath.explainInsmodFailure("te_gguard", "insmod: failed to load: File exists").contains("was already loaded"))
+        assertEquals("Failed to load te_rail: some error", KmiMath.explainInsmodFailure("te_rail", "\nsome error\n"))
     }
 
     @Test
@@ -229,6 +229,6 @@ class KmiMathTest {
         assertEquals("Exynos 2600 (s5e9965)", ExynosChips.label("S5E9965"))
         assertEquals("Exynos 1580 (s5e8855)", ExynosChips.label("s5e8855"))
         assertEquals("s5e8835", ExynosChips.label("s5e8835"))
-        assertEquals("chip desconhecido", ExynosChips.label(null))
+        assertEquals("unknown chip", ExynosChips.label(null))
     }
 }

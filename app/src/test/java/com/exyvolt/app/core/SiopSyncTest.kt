@@ -200,18 +200,18 @@ class SiopSyncTest {
     @Test
     fun messagesSayWhatHappened() {
         fun r(old: String, new: String, lvl: String?, has: Boolean) = SiopSync.Restart(true, old, new, lvl, has)
-        assertTrue(SiopSync.message(true, r("", "", null, true)).contains("não está rodando"))
-        assertTrue(SiopSync.message(true, r("11100", "", null, true)).contains("não voltou em 8 s"))
+        assertTrue(SiopSync.message(true, r("", "", null, true)).contains("is not running"))
+        assertTrue(SiopSync.message(true, r("11100", "", null, true)).contains("did not come back within 8 s"))
         val off = SiopSync.message(true, r("11100", "12001", "100", true))
-        assertTrue(off.startsWith("SIOP desligado na hora"))
-        assertTrue(off.contains("térmico do kernel continua ativo"))
-        assertFalse(off.contains("limite de carga"))
+        assertTrue(off.startsWith("SIOP turned off immediately"))
+        assertTrue(off.contains("Kernel thermal protection stays active"))
+        assertFalse(off.contains("charge limit"))
         val limited = r("11100", "12001", "70", true)
         assertTrue(limited.chargeStillLimited)
-        assertTrue(SiopSync.message(true, limited).contains("ficou em 70"))
-        assertTrue(SiopSync.message(false, r("11100", "12001", null, false)).startsWith("SIOP religado na hora"))
+        assertTrue(SiopSync.message(true, limited).contains("stayed at 70"))
+        assertTrue(SiopSync.message(false, r("11100", "12001", null, false)).startsWith("SIOP turned back on immediately"))
         assertFalse(r("11100", "12001", null, false).chargeStillLimited)
-        assertTrue(SiopSync.message(null, r("11100", "12001", null, false)).startsWith("SDHMS reiniciado"))
+        assertTrue(SiopSync.message(null, r("11100", "12001", null, false)).startsWith("SDHMS restarted"))
         assertEquals(
             SiopSync.Restart(true, "11100", "12001", "100", true),
             SiopSync.parseRestart("FILE_OK=1\nOLD=11100\nNEW=12001\nLVL=100\nHAS=1\n")

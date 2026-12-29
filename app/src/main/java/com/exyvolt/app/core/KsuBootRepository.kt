@@ -60,11 +60,11 @@ internal class KsuBootRepository(
         val mod = HardwareSpec.KSU_MOD_DIR
         val moduleProp = """
             id=${HardwareSpec.KSU_MOD_ID}
-            name=ExyVolt GPU (Curva UV)
+            name=ExyVolt GPU (UV Curve)
             version=v${BuildConfig.VERSION_NAME}
             versionCode=${BuildConfig.VERSION_CODE}
             author=ExyVolt
-            description=Aplica curva UV sem perda + guarda te_gguard no boot (sem trava de uname -r).
+            description=Applies your UV curve with the te_gguard guard at boot.
         """.trimIndent()
 
         val serviceSh = """
@@ -75,30 +75,30 @@ internal class KsuBootRepository(
               sleep 30
               K=$(cat ${'$'}MODDIR/kernel.txt 2>/dev/null)
               if [ -n "${'$'}K" ] && [ "${'$'}K" != "$(uname -r)" ]; then
-                echo "$(date) pulado: kernel mudou (${'$'}K -> $(uname -r)); reinstale o modulo pelo ExyVolt" >> ${'$'}LOG; exit 0
+                echo "$(date) skipped: kernel changed (${'$'}K -> $(uname -r)); reinstall the module from ExyVolt" >> ${'$'}LOG; exit 0
               fi
               n=$(cat ${'$'}F 2>/dev/null || echo 0)
               if [ -n "${'$'}n" ] && [ "${'$'}n" -ge 1 ] 2>/dev/null; then
-                echo "$(date) pulado: aplicacao anterior nao ficou 10 min estavel" >> ${'$'}LOG; exit 0
+                echo "$(date) skipped: the previous run was not stable for 10 min" >> ${'$'}LOG; exit 0
               fi
               echo 1 > ${'$'}F; sync
               if D=${'$'}MODDIR sh ${'$'}MODDIR/curva_ligar.sh >> ${'$'}LOG 2>&1; then
-                echo "$(date) curva UV aplicada" >> ${'$'}LOG
+                echo "$(date) UV curve applied" >> ${'$'}LOG
               else
-                echo "$(date) falha ao aplicar a curva (codigo ${'$'}?)" >> ${'$'}LOG
+                echo "$(date) failed to apply the curve (code ${'$'}?)" >> ${'$'}LOG
               fi
               sleep 600
               echo 0 > ${'$'}F; sync
-              echo "$(date) estavel por 10 min" >> ${'$'}LOG
+              echo "$(date) stable for 10 min" >> ${'$'}LOG
             ) &
         """.trimIndent()
 
         val actionSh = """
             #!/system/bin/sh
             MODDIR=${'$'}{0%/*}
-            cat /sys/module/te_gguard/parameters/status 2>/dev/null || echo "te_gguard nao carregado"
-            head -n 1 /sys/module/te_curve/parameters/table 2>/dev/null || echo "te_curve nao carregado"
-            echo "falhas=$(cat ${'$'}MODDIR/falhas 2>/dev/null || echo 0)"
+            cat /sys/module/te_gguard/parameters/status 2>/dev/null || echo "te_gguard not loaded"
+            head -n 1 /sys/module/te_curve/parameters/table 2>/dev/null || echo "te_curve not loaded"
+            echo "failures=$(cat ${'$'}MODDIR/falhas 2>/dev/null || echo 0)"
         """.trimIndent()
 
         val curvaLigarSh = BootScript.curvaLigar(mod, ChipProfiles.current)
@@ -115,7 +115,7 @@ internal class KsuBootRepository(
         coreRequire(
             setup.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.REPO_KSU_COPY_FAILED, setup.stderrText) },
-            debugMessage = { "Falha ao copiar arquivos do módulo KSU: ${setup.stderr}" }
+            debugMessage = { "Failed to copy the KSU module files: ${setup.stderr}" }
         )
 
         val files = listOf(
@@ -130,7 +130,7 @@ internal class KsuBootRepository(
             coreRequire(
                 res.isSuccess,
                 uiText = { CoreText.Res(CoreTextKey.REPO_KSU_WRITE_FAILED, name, res.stderrText) },
-                debugMessage = { "Falha ao gravar $name do módulo KSU: ${res.stderr}" }
+                debugMessage = { "Failed to write $name of the KSU module: ${res.stderr}" }
             )
         }
         val swap = shell.exec(swapScript(mod, stage, copies.map { it.second } + files.map { it.first }))
@@ -147,7 +147,7 @@ internal class KsuBootRepository(
         coreRequire(
             res.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.REPO_KSU_FAILS_RESET_FAILED, res.stderrText) },
-            debugMessage = { "Falha ao zerar contador: ${res.stderr}" }
+            debugMessage = { "Failed to reset the counter: ${res.stderr}" }
         )
         return CoreText.Res(CoreTextKey.REPO_KSU_FAILS_RESET)
     }

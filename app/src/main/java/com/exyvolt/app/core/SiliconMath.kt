@@ -36,12 +36,12 @@ data class FvCheck(
 
 /** Provenance of a domain's stock voltage in the Silicon report. */
 enum class StockSource(val label: String) {
-    FVMAP("fvmap conferida"),
+    FVMAP("verified fvmap"),
     CORRECTED("UV descontado"),
-    SNAPSHOT("cópia de fábrica"),
-    BOOT("tabela do boot"),
-    FUSES("fusíveis"),
-    UNVERIFIED("não conferida")
+    SNAPSHOT("stock copy"),
+    BOOT("boot table"),
+    FUSES("fuses"),
+    UNVERIFIED("not verified")
 }
 
 @Immutable
@@ -127,9 +127,9 @@ object SiliconMath {
     fun displayDomains(profile: ChipProfile): List<Pair<String, String>> =
         profile.clusters.reversed().map { it.domainName to it.siliconLabel } + listOf(
             "G3D" to "GPU · G3D",
-            "DSU" to "DSU · cache L3",
-            "MIF" to "MIF · memória",
-            "INT" to "INT · barramento"
+            "DSU" to "DSU · L3 cache",
+            "MIF" to "MIF · memory",
+            "INT" to "INT · bus"
         )
 
     val DISPLAY_DOMAINS: List<Pair<String, String>> get() = displayDomains(ChipProfiles.current)
@@ -146,8 +146,8 @@ object SiliconMath {
 
     private val OTHER_GROUP_LABELS = linkedMapOf(
         "NPU0" to "NPU0", "NPU1" to "NPU1", "NPU" to "NPU", "INTSCI" to "SCI",
-        "MFC" to "Vídeo", "MM1" to "Áudio/VPS", "AUD" to "Áudio", "DSP" to "DSP",
-        "CAM" to "Câmera", "DISP" to "Tela", "ICPU" to "ICPU",
+        "MFC" to "Video", "MM1" to "Audio/VPS", "AUD" to "Audio", "DSP" to "DSP",
+        "CAM" to "Camera", "DISP" to "Display", "ICPU" to "ICPU",
         "CP" to "Modem", "CP_CPU" to "Modem CPU", "CP_MCW" to "MCW", "GNSS" to "GNSS"
     )
 

@@ -149,7 +149,7 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
                 if (shouldCheck) {
                     val (hash, hashErr) = scene.hashFinalFrame()
                     if (hashErr != null || hash == null) {
-                        counters.error = hashErr ?: "Falha hash 3D"
+                        counters.error = hashErr ?: "3D hash failure"
                         break
                     }
                     counters.checkedFrames.incrementAndGet()
@@ -157,7 +157,7 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
                         golden == null -> golden = hash
                         !goldenConfirmed -> {
                             if (hash != golden) {
-                                counters.error = "carga 3D pesada não determinística em fábrica"
+                                counters.error = "heavy 3D load not deterministic at stock"
                                 break
                             }
                             goldenConfirmed = true
@@ -168,7 +168,7 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
             }
         } catch (exc: Throwable) {
             if (exc is CancellationException) throw exc
-            counters.error = exc.message ?: "Erro GLES na carga 3D pesada"
+            counters.error = exc.message ?: "GLES error in the heavy 3D load"
         } finally {
             runCatching { scene?.close() }
             runCatching { session?.close() }
@@ -201,7 +201,7 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
 
         /** Captures a 2-frame stock-voltage golden hash covering 100% of all 1920x1080 pixels. */
         fun captureGolden(): GpuBenchResult {
-            val sc = scene ?: return GpuBenchResult(false, 0, 0, 0.0, error = "Heavy3dRunner fechado")
+            val sc = scene ?: return GpuBenchResult(false, 0, 0, 0.0, error = "Heavy3dRunner closed")
             var golden: Long? = null
             var divergences = 0
             for (f in 0 until 2) {
@@ -210,7 +210,7 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
                 }
                 val (hash, hashErr) = sc.hashFinalFrame()
                 if (hashErr != null || hash == null) {
-                    return GpuBenchResult(false, f, divergences, 0.0, error = hashErr ?: "Falha hash 3D")
+                    return GpuBenchResult(false, f, divergences, 0.0, error = hashErr ?: "3D hash failure")
                 }
                 if (golden == null) golden = hash else if (golden != hash) divergences++
             }
@@ -220,7 +220,7 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
                 divergences = divergences,
                 ratePerSec = 0.0,
                 goldenHash = golden,
-                error = if (divergences > 0) "golden 3D pesado não determinístico em fábrica" else null
+                error = if (divergences > 0) "heavy 3D golden not deterministic at stock" else null
             )
         }
 
@@ -235,7 +235,7 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
             checkEvery: Int = 4,
             isActive: () -> Boolean = { true }
         ): GpuBenchResult {
-            val sc = scene ?: return GpuBenchResult(false, 0, 0, 0.0, error = "Heavy3dRunner fechado")
+            val sc = scene ?: return GpuBenchResult(false, 0, 0, 0.0, error = "Heavy3dRunner closed")
             var golden: Long? = expectedGolden
             var frames = 0
             var divergences = 0
@@ -251,7 +251,7 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
                 if (shouldCheck) {
                     val (hash, hashErr) = sc.hashFinalFrame()
                     if (hashErr != null || hash == null) {
-                        return GpuBenchResult(false, frames, divergences, 0.0, error = hashErr ?: "Falha hash 3D")
+                        return GpuBenchResult(false, frames, divergences, 0.0, error = hashErr ?: "3D hash failure")
                     }
                     if (golden == null) golden = hash else if (golden != hash) divergences++
                 }
@@ -264,7 +264,7 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
                 }
                 val (hash, hashErr) = sc.hashFinalFrame()
                 if (hashErr != null || hash == null) {
-                    return GpuBenchResult(false, frames, divergences, 0.0, error = hashErr ?: "Falha hash 3D")
+                    return GpuBenchResult(false, frames, divergences, 0.0, error = hashErr ?: "3D hash failure")
                 }
                 if (golden == null) golden = hash else if (golden != hash) divergences++
                 frames++
@@ -567,7 +567,7 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
         private fun checkFbo(tag: String) {
             val status = GLES31.glCheckFramebufferStatus(GLES31.GL_FRAMEBUFFER)
             require(status == GLES31.GL_FRAMEBUFFER_COMPLETE) {
-                "FBO $tag incompleto: 0x${status.toString(16)}"
+                "FBO $tag incomplete: 0x${status.toString(16)}"
             }
         }
 
@@ -731,18 +731,18 @@ class Heavy3dBench(val tier: Heavy3dTier = ChipProfiles.current.heavy3dTier) {
                 0,
                 cfg.hashTileCount * 8,
                 GLES31.GL_MAP_READ_BIT
-            ) as? java.nio.ByteBuffer ?: return null to "glMapBufferRange retornou null (heavy3d hash)"
+            ) as? java.nio.ByteBuffer ?: return null to "glMapBufferRange returned null (heavy3d hash)"
             val unmappedOk: Boolean
             try {
                 mapped.order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(hashScratch, 0, cfg.hashTileCount * 2)
             } finally {
                 unmappedOk = GLES31.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)
             }
-            if (!unmappedOk) return null to "glUnmapBuffer retornou false (heavy3d hash)"
+            if (!unmappedOk) return null to "glUnmapBuffer returned false (heavy3d hash)"
             GpuBenchEngine.checkGlState("heavy3d hash readback")?.let { return null to it }
 
             val digest = foldTileHashes(hashScratch, cfg.hashTileCount)
-                ?: return null to "framebuffer ${cfg.label} uniforme (desenho 3D ignorado ou corrompido)"
+                ?: return null to "framebuffer ${cfg.label} uniform (3D draw skipped or corrupted)"
             return digest to null
         }
 

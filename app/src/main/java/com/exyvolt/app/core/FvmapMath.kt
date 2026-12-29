@@ -60,37 +60,37 @@ object FvmapMath {
             coreRequire(
                 parts.size >= 3,
                 uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_FORMAT, lineNo) },
-                debugMessage = { "curva.txt linha $lineNo: esperado '<indice> <MHz> <alvo_uV>'." }
+                debugMessage = { "curva.txt line $lineNo: expected '<index> <MHz> <target_uV>'." }
             )
             val index = coreRequireNotNull(
                 parts[0].toIntOrNull(),
                 uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_BAD_INDEX, lineNo, parts[0]) },
-                debugMessage = { "curva.txt linha $lineNo: índice '${parts[0]}' inválido." }
+                debugMessage = { "curva.txt line $lineNo: invalid index '${parts[0]}'." }
             )
             val mhz = coreRequireNotNull(
                 parts[1].toIntOrNull(),
                 uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_BAD_CLOCK, lineNo, parts[1]) },
-                debugMessage = { "curva.txt linha $lineNo: clock '${parts[1]}' inválido." }
+                debugMessage = { "curva.txt line $lineNo: invalid clock '${parts[1]}'." }
             )
             val uv = coreRequireNotNull(
                 parts[2].toIntOrNull(),
                 uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_BAD_VOLT, lineNo, parts[2]) },
-                debugMessage = { "curva.txt linha $lineNo: tensão '${parts[2]}' inválida." }
+                debugMessage = { "curva.txt line $lineNo: invalid voltage '${parts[2]}'." }
             )
             coreRequire(
                 index in 0..last,
                 uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_INDEX_RANGE, lineNo, index, last) },
-                debugMessage = { "curva.txt linha $lineNo: índice G3D $index fora de 0..$last." }
+                debugMessage = { "curva.txt line $lineNo: G3D index $index outside 0..$last." }
             )
             coreRequire(
                 uv % HardwareSpec.STEP_UV == 0,
                 uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_NOT_STEP, lineNo, uv, HardwareSpec.STEP_UV) },
-                debugMessage = { "curva.txt linha $lineNo: $uv uV não é múltiplo de ${HardwareSpec.STEP_UV} uV." }
+                debugMessage = { "curva.txt line $lineNo: $uv uV is not a multiple of ${HardwareSpec.STEP_UV} uV." }
             )
             coreRequire(
                 uv >= HardwareSpec.FLOOR_UV,
                 uiText = { CoreText.Res(CoreTextKey.FVMAP_LINE_BELOW_FLOOR, lineNo, uv, HardwareSpec.FLOOR_UV) },
-                debugMessage = { "curva.txt linha $lineNo: $uv uV abaixo do piso de ${HardwareSpec.FLOOR_UV} uV." }
+                debugMessage = { "curva.txt line $lineNo: $uv uV is below the ${HardwareSpec.FLOOR_UV} uV floor." }
             )
             coreRequire(index !in out, { CoreText.Res(CoreTextKey.REPO_CURVA_FINGERPRINT_MISMATCH) }) {
                 "Duplicate G3D index $index"
@@ -100,13 +100,13 @@ object FvmapMath {
         coreRequire(
             out.size == levels,
             uiText = { CoreText.Res(CoreTextKey.FVMAP_COUNT_MISMATCH, levels, last, out.size) },
-            debugMessage = { "curva.txt: esperados $levels pontos (0..$last), encontrados ${out.size}." }
+            debugMessage = { "curva.txt: expected $levels points (0..$last), found ${out.size}." }
         )
         return (0..last).map { out.getValue(it) }
     }
 
     fun activeCurveText(points: List<FvPoint>): String = buildString {
-        appendLine("# Curva G3D salva manualmente")
+        appendLine("# G3D curve saved manually")
         appendLine(fingerprintHeader(points))
         points.forEach { appendLine("${it.index} ${it.rateKhz / 1000} ${it.curUv}") }
     }
@@ -130,7 +130,7 @@ object FvmapMath {
             val target = coreRequireNotNull(
                 curvaByIdx[idx],
                 uiText = { CoreText.Res(CoreTextKey.FVMAP_MISSING_INDEX, idx) },
-                debugMessage = { "curva.txt não contém o índice G3D $idx." }
+                debugMessage = { "curva.txt does not contain G3D index $idx." }
             ).targetUv
             if (target < orig) {
                 val drop = ((orig - target) / HardwareSpec.STEP_UV).coerceAtMost(HardwareSpec.MAX_GPU_DROP_STEPS)
@@ -149,7 +149,7 @@ object FvmapMath {
         val comments = raw.lineSequence().map { it.trim() }.filter { it.startsWith("#") }.toList()
         val origin = when {
             comments.any { it.contains("Auto-Sweep", ignoreCase = true) } -> CurvaOrigin.AUTO_SWEEP
-            comments.any { it.contains("manualmente", ignoreCase = true) } -> CurvaOrigin.MANUAL
+            comments.any { it.contains("manually", ignoreCase = true) || it.contains("manualmente", ignoreCase = true) } -> CurvaOrigin.MANUAL
             // Header of legacy bundled sample curves from early builds: never apply.
             comments.any { it.contains("Curva UV validada", ignoreCase = true) } -> CurvaOrigin.LEGACY
             else -> CurvaOrigin.CUSTOM
@@ -186,9 +186,9 @@ object FvmapMath {
 enum class CurvaOrigin(val label: String) {
     AUTO_SWEEP("Auto-Sweep"),
     MANUAL("Manual"),
-    LEGACY("Curva de teste"),
-    CUSTOM("Desconhecida"),
-    MISSING("Sem curva")
+    LEGACY("Test curve"),
+    CUSTOM("Unknown"),
+    MISSING("No curve")
 }
 
 @Immutable

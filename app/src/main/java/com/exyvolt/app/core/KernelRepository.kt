@@ -136,8 +136,11 @@ data class KsuModuleStatus(
     val legacyCurve: Boolean = false
 )
 
+/** Battery status shown without root; localized in `batteryStatusUi`. */
+const val NO_ROOT_STATUS = "No root"
+
 /** Shared message when no curve measured on this device exists. */
-const val NO_CURVE_MESSAGE = "Nenhuma curva medida neste aparelho. Rode o Sweep para criar a sua."
+const val NO_CURVE_MESSAGE = "No curve measured on this device. Run Sweep to create yours."
 
 class KernelRepository(
     private val moduleEngine: ModuleEngine,
@@ -237,7 +240,7 @@ class KernelRepository(
                 mifMax = "-",
                 thermalsC = emptyMap(),
                 batteryPct = "-",
-                batteryStatus = "Sem root",
+                batteryStatus = NO_ROOT_STATUS,
                 batteryPowerW = null,
                 batterySlateMode = false
             )
@@ -485,7 +488,7 @@ class KernelRepository(
                     KernelModuleTest(
                         mod,
                         KernelModuleTest.Status.IN_USE,
-                        "já carregado: aceito pelo kernel",
+                        "already loaded: accepted by the kernel",
                         detailUi = CoreText.Res(CoreTextKey.MODTEST_IN_USE)
                     )
                 legacy.isNotEmpty() && (mod == "te_curve" || mod == "te_gguard") -> {
@@ -493,7 +496,7 @@ class KernelRepository(
                     KernelModuleTest(
                         mod,
                         KernelModuleTest.Status.SKIPPED,
-                        "$names (outra ferramenta) está carregado",
+                        "$names (another tool) is loaded",
                         detailUi = CoreText.Res(CoreTextKey.MODTEST_CONFLICTING, names)
                     )
                 }
@@ -502,7 +505,7 @@ class KernelRepository(
                         return@map KernelModuleTest(
                             mod,
                             KernelModuleTest.Status.REJECTED,
-                            e.message ?: "sem arquivo adaptado",
+                            e.message ?: "no adapted file",
                             detailUi = e.toCoreText(CoreText.Res(CoreTextKey.MODTEST_NO_ADAPTED_FILE))
                         )
                     }
@@ -513,7 +516,7 @@ class KernelRepository(
                         KernelModuleTest(
                             mod,
                             KernelModuleTest.Status.ACCEPTED,
-                            "carregado e descarregado",
+                            "loaded and unloaded",
                             probe.params,
                             probe.kmsg,
                             detailUi = CoreText.Res(CoreTextKey.MODTEST_LOADED_UNLOADED)
@@ -609,7 +612,7 @@ class KernelRepository(
         coreRequire(
             left.isEmpty(),
             uiText = { CoreText.Res(CoreTextKey.REPO_LEGACY_UNLOAD_FAIL, left.joinToString(", ")) },
-            debugMessage = { "O kernel não descarregou ${left.joinToString(", ")}: reinicie sem o módulo da outra ferramenta." }
+            debugMessage = { "The kernel did not unload ${left.joinToString(", ")}: reboot without the other tool's module." }
         )
         return CoreText.Res(CoreTextKey.REPO_LEGACY_UNLOADED, legacy.joinToString(", "))
     }
@@ -617,7 +620,7 @@ class KernelRepository(
     /** Read-only device collection for SupportLog (one su call, up to 60 s; ~15 s on 2600). */
     suspend fun collectSupportData(needed: Collection<String>): String {
         val res = RootShell(timeoutSeconds = 60L).exec(SupportLog.collectScript(needed))
-        return res.stdout.ifBlank { "(coleta sem saída: ${res.stderr.ifBlank { "root indisponível" }})" }
+        return res.stdout.ifBlank { "(collection returned no output: ${res.stderr.ifBlank { "root unavailable" }})" }
     }
 
     /** Exports the support log to /sdcard/Download/ExyVolt and returns its public path. */
@@ -628,7 +631,7 @@ class KernelRepository(
         val dst = "$dir/$fileName"
         val res = shell.exec("mkdir -p $dir && cp ${RootShell.shellQuote(tmp.absolutePath)} ${RootShell.shellQuote(dst)} && chmod 644 ${RootShell.shellQuote(dst)}")
         tmp.delete()
-        require(res.isSuccess) { "Falha ao salvar o log: ${res.stderr.ifBlank { "sem root" }}" }
+        require(res.isSuccess) { res.stderr.ifBlank { "no root" } }
         return dst
     }
 
@@ -741,7 +744,7 @@ class KernelRepository(
         coreRequire(
             res.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.REPO_CURVA_SAVE_FAILED, res.stderrText) },
-            debugMessage = { "Falha ao gravar curva.txt: ${res.stderr}" }
+            debugMessage = { "Failed to write curva.txt: ${res.stderr}" }
         )
         return CoreText.Res(CoreTextKey.REPO_CURVA_SAVED)
     }
@@ -756,7 +759,7 @@ class KernelRepository(
         coreRequire(
             res.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.REPO_CURVA_DELETE_FAILED, res.stderrText) },
-            debugMessage = { "Falha ao apagar curva.txt: ${res.stderr}" }
+            debugMessage = { "Failed to delete curva.txt: ${res.stderr}" }
         )
         return CoreText.Res(CoreTextKey.REPO_CURVA_DELETED)
     }
@@ -767,12 +770,12 @@ class KernelRepository(
      */
     suspend fun ensureDataDir(): String {
         shell.exec("mkdir -p ${RootShell.shellQuote(dataDir)}")
-        val raw = shell.readFile(curvaPath) ?: return "Sem curva: rode o Sweep."
+        val raw = shell.readFile(curvaPath) ?: return "No curve: run Sweep."
         if (FvmapMath.detectCurvaSource(raw).origin == CurvaOrigin.LEGACY) {
             shell.exec("rm -f ${RootShell.shellQuote(curvaPath)}")
-            return "Curva de testes antiga removida: rode o Sweep."
+            return "Old test curve removed: run Sweep."
         }
-        return "curva.txt verificada em $dataDir"
+        return "curva.txt verified in $dataDir"
     }
 
     /**
@@ -794,16 +797,16 @@ class KernelRepository(
             },
             debugMessage = {
                 when (src.origin) {
-                    CurvaOrigin.LEGACY -> "A curva salva é a curva de testes de versões antigas, medida em outro aparelho. Rode o Sweep."
+                    CurvaOrigin.LEGACY -> "The saved curve is the test curve from old versions, measured on another device. Run Sweep."
                     CurvaOrigin.MISSING -> NO_CURVE_MESSAGE
-                    else -> "A curva salva não veio do Sweep deste aparelho. Rode o Sweep."
+                    else -> "The saved curve did not come from Sweep on this device. Run Sweep."
                 }
             }
         )
         coreRequire(
             src.matches(FvmapMath.fvmapFingerprint(liveG3d)) != false,
             uiText = { CoreText.Res(CoreTextKey.REPO_CURVA_FINGERPRINT_MISMATCH) },
-            debugMessage = { "Esta curva foi medida com outra tabela de fábrica (outro chip ou outro firmware). Rode o Sweep de novo." }
+            debugMessage = { "This curve was measured with another stock table (another chip or firmware). Run Sweep again." }
         )
         val curve = FvmapMath.parseCurvaText(raw)
         coreRequire(FvmapMath.matchesTable(liveG3d, curve),
@@ -820,7 +823,7 @@ class KernelRepository(
         }
         return try {
             val raw = shell.readFile("/sys/module/te_curve/parameters/table")
-                ?: coreError(CoreTextKey.REPO_CURVA_TABLE_UNREADABLE, "Não foi possível ler /sys/module/te_curve/parameters/table.")
+                ?: coreError(CoreTextKey.REPO_CURVA_TABLE_UNREADABLE, "Could not read /sys/module/te_curve/parameters/table.")
             FvmapMath.parseTeCurveTable(raw)
         } finally {
             if (!loaded) shell.exec("rmmod te_curve 2>/dev/null || true")
@@ -1037,7 +1040,7 @@ class KernelRepository(
      */
     suspend fun setTestCurve(uv: Boolean, spec: String, lockKhz: Int, viaKhz: Int) {
         val toggle = if (uv) {
-            coreRequire(spec.matches(stepsParamRe), { CoreText.Res(CoreTextKey.REPO_CURVA_INVALID_PARAM) }) { "Parâmetro de curva inválido." }
+            coreRequire(spec.matches(stepsParamRe), { CoreText.Res(CoreTextKey.REPO_CURVA_INVALID_PARAM) }) { "Invalid curve parameter." }
             "if ! grep -q '^te_curve ' /proc/modules; then insmod ${RootShell.shellQuote(resolveModulePath("te_curve"))} g3d=$spec || exit 3; fi"
         } else {
             "if grep -q '^te_curve ' /proc/modules; then rmmod te_curve || exit 3; fi"
@@ -1051,7 +1054,7 @@ class KernelRepository(
                     r.stderrText
                 )
             },
-            debugMessage = { "Falha ao trocar ${if (uv) "para a curva UV" else "para a fábrica"}: ${r.stderr}" }
+            debugMessage = { "Failed to switch ${if (uv) "to the UV curve" else "to stock"}: ${r.stderr}" }
         )
     }
 
@@ -1061,7 +1064,7 @@ class KernelRepository(
         coreRequire(
             r.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.REPO_GPU_LOCK_FAILED, r.stderrText) },
-            debugMessage = { "Falha ao travar o clock da GPU: ${r.stderr}" }
+            debugMessage = { "Failed to lock the GPU clock: ${r.stderr}" }
         )
     }
 
@@ -1219,7 +1222,7 @@ class KernelRepository(
         coreRequire(
             res.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.REPO_GPU_GOV_SET_FAILED, res.stderrText) },
-            debugMessage = { "Falha ao definir governador GPU: ${res.stderr}" }
+            debugMessage = { "Failed to set the GPU governor: ${res.stderr}" }
         )
         return CoreText.Res(CoreTextKey.REPO_GPU_GOV_SET, governor)
     }
@@ -1270,13 +1273,13 @@ class KernelRepository(
                 val err = if (res.stderr.isBlank() && res.stderrUi == null) CoreText.Res(CoreTextKey.REPO_GPU_SUBGOV_NEED_SGPU) else res.stderrText
                 CoreText.Res(CoreTextKey.REPO_GPU_SUBGOV_SET_FAILED, err)
             },
-            debugMessage = { "Falha ao trocar o governador da GPU: ${res.stderr.ifBlank { "o sgpu_governor precisa estar ativo" }}" }
+            debugMessage = { "Failed to change the GPU governor: ${res.stderr.ifBlank { "sgpu_governor must be active" }}" }
         )
         val now = shell.readFile(path)?.trim()
         coreRequire(
             now == name,
             uiText = { CoreText.Res(CoreTextKey.REPO_GPU_SUBGOV_UNCHANGED, now ?: "?", name) },
-            debugMessage = { "A GPU continuou em '${now ?: "?"}' em vez de '$name'." }
+            debugMessage = { "The GPU stayed on '${now ?: "?"}' instead of '$name'." }
         )
         return CoreText.Res(CoreTextKey.REPO_GPU_GOV_SET, name)
     }
@@ -1314,15 +1317,15 @@ class KernelRepository(
 
         val asvLines = runSuspendCatching { runReadOnlyDiagModule("te_asv", "te_asv").map { it.substringAfter("te_asv").trim() } }
         asvLines.exceptionOrNull()?.let { exc ->
-            notes += "Fusíveis ASV indisponíveis: ${exc.message}"
+            notes += "ASV fuses unavailable: ${exc.message}"
             noteTexts += CoreText.Res(CoreTextKey.REPO_SILICON_NOTE_ASV_UNAVAILABLE, exc.toCoreText(CoreText.Res(CoreTextKey.KMI_ERR_UNKNOWN)))
         }
         val rawAsv = asvLines.getOrNull().orEmpty().joinToString("\n")
         val te = SiliconMath.parseTeAsv(rawAsv)
         val profile = ChipProfiles.current
         if (!profile.siliconDecode) {
-            notes += "${profile.name}: por enquanto o Silício usa os grupos ASV do kernel e confere a tabela com a OPP do boot. " +
-                "A decodificação dos fusíveis e as tabelas de referência do ECT ainda não foram mapeadas neste chip."
+            notes += "${profile.name}: for now Silicon uses the kernel ASV groups and checks the table against the boot OPP. " +
+                "Fuse decoding and the ECT reference tables are not mapped for this chip yet."
             noteTexts += CoreText.Res(CoreTextKey.REPO_SILICON_NOTE_DECODE_PENDING, profile.name)
         }
         val version = if (profile.siliconDecode) {
@@ -1332,14 +1335,14 @@ class KernelRepository(
         val ect = version?.let { v ->
             runSuspendCatching { readEctSilicon(v, chip["bl"].orEmpty(), profile) }
                 .onFailure { exc ->
-                    notes += "Referência do ECT indisponível: ${exc.message}"
+                    notes += "ECT reference unavailable: ${exc.message}"
                     noteTexts += CoreText.Res(CoreTextKey.REPO_SILICON_NOTE_ECT_UNAVAILABLE, exc.toCoreText(CoreText.Res(CoreTextKey.KMI_ERR_UNKNOWN)))
                 }
                 .getOrNull()
         }
         val fv = runSuspendCatching { readLiveFvmap().points }
             .onFailure { exc ->
-                notes += "Tensão de fábrica (fvmap) indisponível: ${exc.message}"
+                notes += "Stock voltage (fvmap) unavailable: ${exc.message}"
                 noteTexts += CoreText.Res(CoreTextKey.REPO_SILICON_NOTE_FVMAP_UNAVAILABLE, exc.toCoreText(CoreText.Res(CoreTextKey.KMI_ERR_UNKNOWN)))
             }
             .getOrDefault(emptyList())
@@ -1401,7 +1404,7 @@ class KernelRepository(
                 else CoreText.Res(CoreTextKey.REPO_ECT_TABLES_MISSING, version)
             },
             debugMessage = {
-                if (res.stdout.contains("#ERR")) "o debugfs não montou para ler o ECT" else "tabelas ASV v$version ausentes no ECT"
+                if (res.stdout.contains("#ERR")) "debugfs did not mount to read the ECT" else "ASV v$version tables missing from the ECT"
             }
         )
         runCatching { ectCacheFile.writeText(key + "\n" + res.stdout + "\n") }
@@ -1440,13 +1443,13 @@ class KernelRepository(
         coreRequire(
             res.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.REPO_CPU_GOV_SET_FAILED, policy, res.stderrText) },
-            debugMessage = { "Falha ao definir governador $policy: ${res.stderr}" }
+            debugMessage = { "Failed to set the $policy governor: ${res.stderr}" }
         )
         return CoreText.Res(CoreTextKey.REPO_CPU_GOV_SET, policy, governor)
     }
 
     suspend fun setCpuFreq(policy: String, minKhz: Int, maxKhz: Int): CoreText {
-        coreRequire(minKhz <= maxKhz, { CoreText.Res(CoreTextKey.REPO_FREQ_MIN_GT_MAX) }) { "min_freq não pode superar max_freq." }
+        coreRequire(minKhz <= maxKhz, { CoreText.Res(CoreTextKey.REPO_FREQ_MIN_GT_MAX) }) { "min_freq cannot exceed max_freq." }
         val base = "/sys/devices/system/cpu/cpufreq/$policy"
         // max -> min -> max works whether raising or lowering the range.
         shell.writeFile("$base/scaling_max_freq", maxKhz.toString())
@@ -1461,14 +1464,14 @@ class KernelRepository(
                 )
                 CoreText.Res(CoreTextKey.REPO_CPU_FREQ_SET_FAILED, policy, CoreText.Joined(err))
             },
-            debugMessage = { "Falha ao ajustar clock $policy: ${rMin.stderr} ${rMax.stderr}" }
+            debugMessage = { "Failed to set the $policy clock: ${rMin.stderr} ${rMax.stderr}" }
         )
         updateClockRequests { it[policy] = ClockRequests.Request(minKhz, maxKhz) }
         return CoreText.Res(CoreTextKey.REPO_CPU_FREQ_SET, policy, minKhz / 1000, maxKhz / 1000)
     }
 
     suspend fun setGpuFreq(minKhz: Int, maxKhz: Int): CoreText {
-        coreRequire(maxKhz == 0 || minKhz <= maxKhz, { CoreText.Res(CoreTextKey.REPO_FREQ_MIN_GT_MAX) }) { "min_freq não pode superar max_freq." }
+        coreRequire(maxKhz == 0 || minKhz <= maxKhz, { CoreText.Res(CoreTextKey.REPO_FREQ_MIN_GT_MAX) }) { "min_freq cannot exceed max_freq." }
         val df = HardwareSpec.GPU_DEVFREQ_DIR
         shell.writeFile("$df/min_freq", "0")
         val rMax = shell.writeFile("$df/max_freq", maxKhz.toString())
@@ -1482,7 +1485,7 @@ class KernelRepository(
                 )
                 CoreText.Res(CoreTextKey.REPO_GPU_FREQ_SET_FAILED, CoreText.Joined(err))
             },
-            debugMessage = { "Falha ao ajustar devfreq da GPU: ${rMin.stderr} ${rMax.stderr}" }
+            debugMessage = { "Failed to set the GPU devfreq: ${rMin.stderr} ${rMax.stderr}" }
         )
         // 0/0 releases devfreq: store full hardware range so ceiling notices keep working.
         val p = ChipProfiles.current
@@ -1513,7 +1516,7 @@ class KernelRepository(
                 coreRequire(
                     steps.all { it in -cap..0 },
                     uiText = { CoreText.Res(CoreTextKey.REPO_MANUAL_STEPS_OUT_OF_RANGE, domain, cap) },
-                    debugMessage = { "$domain: passos fora de -$cap..0." }
+                    debugMessage = { "$domain: steps outside -$cap..0." }
                 )
                 activeParams += "$key=${FvmapMath.formatStepsParam(steps)}"
                 touchedDomains += domain
@@ -1522,7 +1525,7 @@ class KernelRepository(
         coreRequire(
             activeParams.isNotEmpty(),
             uiText = { CoreText.Res(CoreTextKey.REPO_MANUAL_NONE_CHANGED) },
-            debugMessage = { "Nenhum ponto alterado (todos em 0 passos)." }
+            debugMessage = { "No point changed (all at 0 steps)." }
         )
 
         unloadConflictingGpu(includeCpu = true)
@@ -1567,7 +1570,7 @@ class KernelRepository(
         coreRequire(
             res.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.REPO_SLATE_SET_FAILED, res.stderrText) },
-            debugMessage = { "Falha ao ajustar batt_slate_mode: ${res.stderr}" }
+            debugMessage = { "Failed to set batt_slate_mode: ${res.stderr}" }
         )
         return CoreText.Res(if (enabled) CoreTextKey.REPO_SLATE_ON else CoreTextKey.REPO_SLATE_OFF)
     }
@@ -1591,7 +1594,7 @@ class KernelRepository(
                 val err = if (res.stderr.isBlank() && res.stderrUi == null) CoreText.Res(CoreTextKey.SIOP_UNVERIFIED) else res.stderrText
                 CoreText.Res(CoreTextKey.REPO_SIOP_FAILED, err)
             },
-            debugMessage = { "Falha ao alterar SIOP: ${res.stderr.ifBlank { "sem resposta do shell" }}" }
+            debugMessage = { "Failed to change SIOP: ${res.stderr.ifBlank { "no response from the shell" }}" }
         )
         return SiopSync.uiMessage(disable, r)
     }
@@ -1633,12 +1636,12 @@ class KernelRepository(
         coreRequire(
             out.isSuccess,
             uiText = { CoreText.Res(CoreTextKey.REPO_BATTERY_UNREADABLE, out.stderrText) },
-            debugMessage = { "Bateria ilegível: ${out.stderr}" }
+            debugMessage = { "Battery unreadable: ${out.stderr}" }
         )
         return coreRequireNotNull(
             parseBatteryDetails(out.stdout),
             uiText = { CoreText.Res(CoreTextKey.REPO_BATTERY_MISSING_DIR, HardwareSpec.BAT_DIR) },
-            debugMessage = { "Bateria ilegível: ${HardwareSpec.BAT_DIR} não encontrado." }
+            debugMessage = { "Battery unreadable: ${HardwareSpec.BAT_DIR} not found." }
         )
     }
 

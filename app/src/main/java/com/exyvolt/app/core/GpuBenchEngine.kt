@@ -95,7 +95,7 @@ class GpuBenchEngine {
             if (ok[0] == 0) {
                 val log = GLES31.glGetShaderInfoLog(sh)
                 GLES31.glDeleteShader(sh)
-                error("Erro ao compilar shader: $log")
+                error("Shader compile error: $log")
             }
             return sh
         }
@@ -110,7 +110,7 @@ class GpuBenchEngine {
             if (ok[0] == 0) {
                 val log = GLES31.glGetProgramInfoLog(prog)
                 GLES31.glDeleteProgram(prog)
-                error("Erro ao linkar programa GLES: $log")
+                error("GLES program link error: $log")
             }
             return prog
         }
@@ -125,7 +125,7 @@ class GpuBenchEngine {
             display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
             require(display != EGL14.EGL_NO_DISPLAY) { "EGL_NO_DISPLAY" }
             val version = IntArray(2)
-            require(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize falhou" }
+            require(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize failed" }
 
             var ctx: EGLContext = EGL14.EGL_NO_CONTEXT
             var surf: EGLSurface = EGL14.EGL_NO_SURFACE
@@ -143,7 +143,7 @@ class GpuBenchEngine {
                 val configs = arrayOfNulls<EGLConfig>(1)
                 val numCfg = IntArray(1)
                 require(EGL14.eglChooseConfig(display, cfgAttribs, 0, configs, 0, 1, numCfg, 0) && numCfg[0] > 0) {
-                    "eglChooseConfig ES3 falhou"
+                    "eglChooseConfig ES3 failed"
                 }
                 val cfg = configs[0]!!
 
@@ -161,7 +161,7 @@ class GpuBenchEngine {
                     )
                     ctx = EGL14.eglCreateContext(display, cfg, EGL14.EGL_NO_CONTEXT, plainAttribs, 0)
                 }
-                require(ctx != EGL14.EGL_NO_CONTEXT) { "eglCreateContext ES3 falhou" }
+                require(ctx != EGL14.EGL_NO_CONTEXT) { "eglCreateContext ES3 failed" }
 
                 val surfAttribs = intArrayOf(
                     EGL14.EGL_WIDTH, width,
@@ -169,8 +169,8 @@ class GpuBenchEngine {
                     EGL14.EGL_NONE
                 )
                 surf = EGL14.eglCreatePbufferSurface(display, cfg, surfAttribs, 0)
-                require(surf != EGL14.EGL_NO_SURFACE) { "eglCreatePbufferSurface falhou" }
-                require(EGL14.eglMakeCurrent(display, surf, surf, ctx)) { "eglMakeCurrent falhou" }
+                require(surf != EGL14.EGL_NO_SURFACE) { "eglCreatePbufferSurface failed" }
+                require(EGL14.eglMakeCurrent(display, surf, surf, ctx)) { "eglMakeCurrent failed" }
             } catch (exc: Throwable) {
                 if (surf != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surf)
                 if (ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, ctx)
@@ -281,7 +281,7 @@ class GpuBenchEngine {
                 GLES31.GL_MAP_READ_BIT
             ) as? ByteBuffer
             if (mapped == null) {
-                return null to (checkGlState("glMapBufferRange") ?: "SSBO readback retornou null")
+                return null to (checkGlState("glMapBufferRange") ?: "SSBO readback returned null")
             }
             var hash: Long? = null
             var uniform = false
@@ -297,8 +297,8 @@ class GpuBenchEngine {
             }
             val glErr = checkGlState("ssbo readback")
             if (glErr != null) return null to glErr
-            if (!unmappedOk) return null to "glUnmapBuffer retornou false (buffer corrompido)"
-            if (uniform) return null to "SSBO uniforme (dispatch ignorado ou corrompido)"
+            if (!unmappedOk) return null to "glUnmapBuffer returned false (corrupted buffer)"
+            if (uniform) return null to "uniform SSBO (dispatch skipped or corrupted)"
             return hash to null
         }
 
@@ -365,7 +365,7 @@ class GpuBenchEngine {
                     // Verify 100% of all 65,536 lanes after EVERY sample (outside the timed interval).
                     val (hash, readErr) = readFullSsboChecksum()
                     if (readErr != null || hash == null) {
-                        return GpuBenchResult(false, i, divergences, 0.0, error = readErr ?: "SSBO readback falhou")
+                        return GpuBenchResult(false, i, divergences, 0.0, error = readErr ?: "SSBO readback failed")
                     }
                     if (refGolden == null) {
                         refGolden = hash
@@ -392,7 +392,7 @@ class GpuBenchEngine {
                     goldenHash = refGolden
                 )
             } catch (exc: Throwable) {
-                GpuBenchResult(false, 0, 0, 0.0, error = exc.message ?: "Erro GLES compute")
+                GpuBenchResult(false, 0, 0, 0.0, error = exc.message ?: "GLES compute error")
             }
         }
 
@@ -508,7 +508,7 @@ class GpuBenchEngine {
             checkGlState("glReadPixels")?.let { return null to it }
             readBuf.asIntBuffer().get(pixelScratch, 0, pixelCount)
             if (isUniform(pixelScratch, pixelCount)) {
-                return null to "framebuffer uniforme (desenho 3D ignorado ou corrompido)"
+                return null to "uniform framebuffer (3D draw skipped or corrupted)"
             }
             return fnv1a64(pixelScratch, pixelCount) to null
         }
@@ -543,7 +543,7 @@ class GpuBenchEngine {
                 }
                 val (hash, hashErr) = scene.hashFrame()
                 if (hashErr != null || hash == null) {
-                    return@withContext GpuBenchResult(false, f, divergences, 0.0, error = hashErr ?: "Falha hash 3D")
+                    return@withContext GpuBenchResult(false, f, divergences, 0.0, error = hashErr ?: "3D hash failure")
                 }
                 if (golden == null) golden = hash else if (golden != hash) divergences++
             }
@@ -553,11 +553,11 @@ class GpuBenchEngine {
                 divergences = divergences,
                 ratePerSec = 0.0,
                 goldenHash = golden,
-                error = if (divergences > 0) "golden 3D não determinístico em fábrica" else null
+                error = if (divergences > 0) "3D golden not deterministic at stock" else null
             )
         } catch (exc: Throwable) {
             if (exc is CancellationException) throw exc
-            GpuBenchResult(false, 0, 0, 0.0, error = exc.message ?: "Erro ao capturar golden 3D")
+            GpuBenchResult(false, 0, 0, 0.0, error = exc.message ?: "3D golden capture error")
         } finally {
             runCatching { scene?.close() }
             runCatching { session?.close() }
@@ -593,7 +593,7 @@ class GpuBenchEngine {
                 }
                 val (hash, hashErr) = scene.hashFrame()
                 if (hashErr != null || hash == null) {
-                    return@withContext GpuBenchResult(false, frames, divergences, 0.0, error = hashErr ?: "Falha hash 3D")
+                    return@withContext GpuBenchResult(false, frames, divergences, 0.0, error = hashErr ?: "3D hash failure")
                 }
                 if (golden == null) golden = hash else if (golden != hash) divergences++
                 frames++
@@ -609,7 +609,7 @@ class GpuBenchEngine {
             )
         } catch (exc: Throwable) {
             if (exc is CancellationException) throw exc
-            GpuBenchResult(false, 0, 0, 0.0, error = exc.message ?: "Erro GLES render 3D")
+            GpuBenchResult(false, 0, 0, 0.0, error = exc.message ?: "GLES 3D render error")
         } finally {
             runCatching { scene?.close() }
             runCatching { session?.close() }
@@ -670,7 +670,7 @@ class GpuBenchEngine {
                 if (n % checkEvery == 0L) {
                     val (hash, hashErr) = scene.hashFrame()
                     if (hashErr != null || hash == null) {
-                        counters.error = hashErr ?: "Falha hash 3D"
+                        counters.error = hashErr ?: "3D hash failure"
                         break
                     }
                     counters.checkedFrames.incrementAndGet()
@@ -679,7 +679,7 @@ class GpuBenchEngine {
             }
         } catch (exc: Throwable) {
             if (exc is CancellationException) throw exc
-            counters.error = exc.message ?: "Erro GLES na carga 3D"
+            counters.error = exc.message ?: "GLES error in the 3D load"
         } finally {
             runCatching { scene?.close() }
             runCatching { session?.close() }

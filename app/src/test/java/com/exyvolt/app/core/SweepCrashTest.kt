@@ -37,6 +37,16 @@ class SweepCrashTest {
     }
 
     @Test
+    fun stageNamesFromOlderVersionsAreConverted() {
+        fun stage(old: String) = SweepCrash.Breadcrumb.parse("v=1\nfase=1\nkhz=650000\nmhz=650\npasso=7\netapa=$old")!!.stage
+        assertEquals(SweepCrash.STAGE_MEASURE, stage("medindo"))
+        assertEquals(SweepCrash.STAGE_SETTLE, stage("conferindo a guarda"))
+        assertEquals(SweepCrash.STAGE_LOAD, stage("carregando a curva"))
+        assertEquals(SweepCrash.STAGE_VALIDATE, stage("validação 3D"))
+        assertEquals(SweepCrash.STAGE_BASELINE, stage("baseline"))
+    }
+
+    @Test
     fun breadcrumbRejectsGarbage() {
         assertNull(SweepCrash.Breadcrumb.parse(""))
         assertNull(SweepCrash.Breadcrumb.parse("v=1\nfase=3\nkhz=650000"))
@@ -110,7 +120,7 @@ class SweepCrashTest {
         assertEquals("watchdog", SweepCrash.describeReset("wpon"))
         assertEquals("kernel panic", SweepCrash.describeReset(" KPON "))
         // A56: DPON with "Watchdog detected hard LOCKUP" in extra.
-        assertEquals("provável panic de depuração (travamento pego pelo watchdog)", SweepCrash.describeReset("DPON"))
+        assertEquals("probable debug panic (hang caught by the watchdog)", SweepCrash.describeReset("DPON"))
         assertNull(SweepCrash.describeReset("XPON"))
         assertNull(SweepCrash.describeReset(null))
         assertEquals(mapOf("RCNT" to "0"), SweepCrash.parseExtra("RCNT: 0 / PC: - LR: -"))
@@ -125,7 +135,7 @@ class SweepCrashTest {
     @Test
     fun bootResetRtcIsUtc() {
         assertEquals(utc(2026, 12, 4, 21, 34, 37), SweepCrash.parseRtc("[ 178] 261204 21:34:37"))
-        assertNull(SweepCrash.parseRtc("sem hora"))
+        assertNull(SweepCrash.parseRtc("no time"))
     }
 
     @Test
@@ -325,7 +335,7 @@ class SweepCrashTest {
     fun interruptionRoundTrips() {
         val i = SweepCrash.Interruption(true, "O aparelho reiniciou", "WPON (watchdog)", "Limite gravado", "linha 1\n-----\nlinha 3", 1234L)
         assertEquals(i, SweepCrash.Interruption.decode(i.encode()))
-        val bare = SweepCrash.Interruption(false, "O app fechou", null, null, "x")
+        val bare = SweepCrash.Interruption(false, "The app closed", null, null, "x")
         assertEquals(bare, SweepCrash.Interruption.decode(bare.encode()))
         assertNull(SweepCrash.Interruption.decode("lixo"))
         assertNull(SweepCrash.Interruption.decode("rebooted=1\n-----\nx"))
@@ -343,18 +353,18 @@ class SweepCrashTest {
         val v = SweepCrash.judge(phase1, info, crumbAtS * 1000)
         val r = SweepCrash.buildReport(
             phase1, SweepCrash.Outcome.REBOOT, crumbAtS * 1000, v, info, null,
-            listOf("650MHz passo -7 ok", "mac 01:23:45:67:89:ab"), "9.9.9"
+            listOf("650MHz step -7 ok", "mac 01:23:45:67:89:ab"), "9.9.9"
         )
         assertTrue(r.rebooted)
         assertEquals(crumbAtS * 1000, r.atMs)
-        assertTrue(r.summary.contains("650 MHz no passo -7"))
+        assertTrue(r.summary.contains("650 MHz at step -7"))
         assertEquals("WPON (watchdog) · reboot,watchdog", r.reason)
         assertTrue(r.capNote!!.contains("650 MHz") && r.capNote!!.contains("-6"))
-        assertTrue(r.report.contains("--- último reinício ---"))
+        assertTrue(r.report.contains("--- last reboot ---"))
         assertTrue(r.report.contains("reset_reason: WPON (watchdog)"))
-        assertTrue(r.report.contains("--- reinícios no bootloader (o mais novo primeiro) ---"))
-        assertTrue(r.report.contains("(nada: sem last_kmsg"))
-        assertTrue(r.report.contains("650MHz passo -7 ok"))
+        assertTrue(r.report.contains("--- bootloader reboots (newest first) ---"))
+        assertTrue(r.report.contains("(none: no last_kmsg"))
+        assertTrue(r.report.contains("650MHz step -7 ok"))
         // Report goes through the support-log sanitizer.
         assertFalse(r.report.contains("01:23:45:67:89:ab"))
         assertFalse(r.report.contains("b00700000001"))
@@ -363,17 +373,17 @@ class SweepCrashTest {
     @Test
     fun sameBootReportShowsWhatTheAppSaw() {
         val same = SweepCrash.sameBootText("2", "@@dmesg\nsgpu: reset ok\n@@events\n@@crash\n@@end\n")
-        assertTrue(same.contains("disparos do te_gguard: 2"))
-        assertTrue(same.contains("dmesg da GPU:\n  sgpu: reset ok"))
-        assertTrue(same.contains("fim do processo (events):\n  (nada)"))
+        assertTrue(same.contains("te_gguard triggers: 2"))
+        assertTrue(same.contains("GPU dmesg:\n  sgpu: reset ok"))
+        assertTrue(same.contains("process death (events):\n  (none)"))
         val r = SweepCrash.buildReport(phase1, SweepCrash.Outcome.APP_DIED, crumbAtS * 1000, null, null, same, emptyList(), "9.9.9")
         assertFalse(r.rebooted)
-        assertTrue(r.summary.startsWith("O app fechou"))
+        assertTrue(r.summary.startsWith("The app closed"))
         assertNull(r.reason)
         assertNull(r.capNote)
-        assertTrue(r.report.contains("--- GPU e app (mesmo boot) ---"))
-        assertFalse(r.report.contains("--- último reinício ---"))
-        assertTrue(r.report.contains("(vazio)"))
+        assertTrue(r.report.contains("--- GPU and app (same boot) ---"))
+        assertFalse(r.report.contains("--- last reboot ---"))
+        assertTrue(r.report.contains("(empty)"))
     }
 
     @Test
@@ -381,7 +391,7 @@ class SweepCrashTest {
         listOf(SweepCrash.rebootInfoScript(), SweepCrash.sameBootScript("com.exyvolt.app")).forEach { s ->
             ProbePolicy.assertSafeCommand(s)
             listOf("rmmod", "insmod", "echo 1 >", "reset_summary", "unique_id", "boot_id", "/proc/cmdline")
-                .forEach { assertFalse("script contém $it", s.contains(it)) }
+                .forEach { assertFalse("script contains $it", s.contains(it)) }
             assertFalse(s.contains('§'))
             assertTrue(s.trimStart().startsWith("(") && s.trimEnd().endsWith(")"))
         }

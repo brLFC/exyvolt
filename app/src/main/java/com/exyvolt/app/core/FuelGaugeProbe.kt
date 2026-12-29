@@ -62,9 +62,9 @@ internal object FuelGaugeProbe {
         val (status, plugged) = parseStatusAndPlugged(raw)
         return when {
             plugged || status.equals("Charging", true) || status.equals("Full", true) ->
-                "Desconecte o carregador: $featureLabel mede o consumo pela bateria."
+                "Unplug the charger: $featureLabel measures power from the battery."
             !status.equals("Discharging", true) && status.isNotEmpty() ->
-                "A bateria não está descarregando ($status). Desconecte o carregador e desligue a Pausa de carga."
+                "The battery is not discharging ($status). Unplug the charger and turn off Battery bypass."
             else -> null
         }
     }
